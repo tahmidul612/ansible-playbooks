@@ -523,7 +523,8 @@
         block: |
           if status is-login
               and status is-interactive
-              keychain --eval $SSH_KEYS_TO_AUTOLOAD | source
+              # Use bash to evaluate keychain and convert to fish format
+              eval (keychain --eval $SSH_KEYS_TO_AUTOLOAD | sed 's/export /set -gx /' | sed 's/;$//')
           end
       become: true
       become_user: "{{ fish_user }}"
