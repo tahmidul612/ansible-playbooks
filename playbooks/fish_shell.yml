@@ -7,9 +7,9 @@
   hosts: all
   become: true
   vars:
-    # Use proper user home directory detection
-    user_home: "{{ ansible_facts['user_dir'] | default('/home/' + ansible_user) }}"
+    # Detect actual user home (not root's home when using become)
     fish_user: "{{ ansible_user }}"
+    user_home: "{{ ansible_user_dir | default('/home/' + ansible_user) }}"
     nerd_fonts_dir: "{{ user_home }}/nerd-fonts"
     fisher_plugins:
       - jorgebucaran/fisher
@@ -37,6 +37,18 @@
       - byobu
       - keychain
   tasks:
+
+    # 0. Gather user information
+    - name: Get actual user home directory
+      shell: "getent passwd {{ ansible_user }} | cut -d: -f6"
+      register: actual_user_home
+      changed_when: false
+      become: false
+
+    - name: Set user_home fact
+      set_fact:
+        user_home: "{{ actual_user_home.stdout }}"
+        nerd_fonts_dir: "{{ actual_user_home.stdout }}/nerd-fonts"
 
     # 1. Ensure core dependencies
 
@@ -83,6 +95,16 @@
 
     # 3. Ensure ~/.local/bin directory exists and add to PATH
 
+    - name: Ensure ~/.local directory exists
+      file:
+        path: "{{ user_home }}/.local"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: true
+      become_user: "{{ fish_user }}"
+
     - name: Ensure ~/.local/bin directory exists
       file:
         path: "{{ user_home }}/.local/bin"
@@ -90,7 +112,18 @@
         owner: "{{ fish_user }}"
         group: "{{ fish_user }}"
         mode: '0755'
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Ensure ~/.config directory exists
+      file:
+        path: "{{ user_home }}/.config"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Ensure ~/.config/fish directory exists
       file:
@@ -99,7 +132,8 @@
         owner: "{{ fish_user }}"
         group: "{{ fish_user }}"
         mode: '0755'
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Ensure fish_add_path for ~/.local/bin
       lineinfile:
@@ -110,7 +144,8 @@
         owner: "{{ fish_user }}"
         group: "{{ fish_user }}"
         mode: '0644'
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     # 4. Install required dependencies
 
@@ -155,13 +190,12 @@
         dest: "{{ user_home }}/.local/bin/fd"
         state: link
         force: true
-        owner: "{{ fish_user }}"
-        group: "{{ fish_user }}"
       when:
         - ansible_facts['os_family'] == 'Debian'
         - fdfind_path.rc == 0
         - fdfind_path.stdout is defined
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Ensure bat symlink exists as ~/.local/bin/bat (on Ubuntu/Debian)
       file:
@@ -169,12 +203,11 @@
         dest: "{{ user_home }}/.local/bin/bat"
         state: link
         force: true
-        owner: "{{ fish_user }}"
-        group: "{{ fish_user }}"
       when:
         - ansible_facts['os_family'] == 'Debian'
         - batcat_exists.stat.exists
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     # 6. Install FiraCode Nerd Font
 
@@ -193,14 +226,16 @@
         git sparse-checkout set patched-fonts/FiraCode
       args:
         chdir: "{{ nerd_fonts_dir }}"
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Install FiraCode font
       shell: |
         ./install.sh FiraCode
       args:
         chdir: "{{ nerd_fonts_dir }}"
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     # 7. Install Fisher and plugins
 
@@ -208,14 +243,16 @@
       stat:
         path: "{{ user_home }}/.config/fish/functions/fisher.fish"
       register: fisher_installed
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Install Fisher (plugin manager)
       shell: |
         curl -sL https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish | fish && fish -c 'fisher install jorgebucaran/fisher'
       args:
         executable: /bin/bash
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
       environment:
         HOME: "{{ user_home }}"
       when: not fisher_installed.stat.exists
@@ -223,7 +260,8 @@
     - name: Ensure plugins installed with Fisher
       shell: |
         fish -c 'fisher install {{ item }}'
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
       environment:
         HOME: "{{ user_home }}"
       loop: "{{ fisher_plugins }}"
@@ -236,18 +274,21 @@
         dest: "{{ user_home }}/.fzf"
         update: yes
         depth: 1
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Check if fzf is already installed
       stat:
         path: "{{ user_home }}/.fzf/bin/fzf"
       register: fzf_installed
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Install fzf (run install script)
       shell: |
         yes | ~/.fzf/install --all --no-bash --no-zsh --no-update-rc
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
       environment:
         HOME: "{{ user_home }}"
       when: not fzf_installed.stat.exists
@@ -260,14 +301,16 @@
       register: pip_command
       changed_when: false
       failed_when: false
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Install virtualfish via pip (user install)
       pip:
         name: virtualfish
         extra_args: --user
         executable: "{{ pip_command.stdout }}"
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
       when: pip_command.rc == 0
 
     - name: Check if virtualfish is available
@@ -276,14 +319,16 @@
       register: vf_available
       changed_when: false
       failed_when: false
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
       environment:
         HOME: "{{ user_home }}"
 
     - name: Ensure 'vf install' called in Fish
       shell: |
         fish -c 'vf install'
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
       environment:
         HOME: "{{ user_home }}"
       when: vf_available.rc == 0
@@ -297,11 +342,13 @@
         owner: "{{ fish_user }}"
         group: "{{ fish_user }}"
         mode: '0755'
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Enable byobu at login (for user)
       shell: byobu-enable
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
       args:
         creates: "{{ user_home }}/.byobu/.screen-saver"
       environment:
@@ -315,7 +362,8 @@
         owner: "{{ fish_user }}"
         group: "{{ fish_user }}"
         mode: '0644'
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Ensure mouse settings in .byobu/profile.tmux
       blockinfile:
@@ -328,7 +376,8 @@
 
           ## Lower escape timing from 500ms to 50ms for quicker response to scroll-buffer access
           set -s escape-time 50
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     # 11. Custom Fish Keybindings
 
@@ -339,7 +388,8 @@
         owner: "{{ fish_user }}"
         group: "{{ fish_user }}"
         mode: '0755'
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Ensure fish_user_key_bindings.fish exists
       file:
@@ -348,7 +398,8 @@
         owner: "{{ fish_user }}"
         group: "{{ fish_user }}"
         mode: '0644'
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Insert custom key bindings if not present
       blockinfile:
@@ -360,7 +411,8 @@
               bind \b backward-kill-word      # Ctrl+Backspace deletes words
               bind \e\[3\;5~ kill-word  # Bind Ctrl+Delete to delete the next word
           end
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     # 12. Keychain (ssh-agent)
 
@@ -371,7 +423,8 @@
         owner: "{{ fish_user }}"
         group: "{{ fish_user }}"
         mode: '0755'
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     - name: Ensure keychain lines in Fish conf.d
       blockinfile:
@@ -385,7 +438,8 @@
               and status is-interactive
               keychain --eval $SSH_KEYS_TO_AUTOLOAD | source
           end
-      become: false
+      become: true
+      become_user: "{{ fish_user }}"
 
     # 13. (Optional) Instructions to user for further manual steps
 
