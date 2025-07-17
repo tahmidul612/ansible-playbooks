@@ -7,8 +7,9 @@
   hosts: all
   become: true
   vars:
-    user_home: "{{ lookup('env', 'HOME') }}"
-    fish_user: "{{ lookup('env', 'USER') }}"
+    # Use proper user home directory detection
+    user_home: "{{ ansible_facts['user_dir'] | default('/home/' + ansible_user) }}"
+    fish_user: "{{ ansible_user }}"
     nerd_fonts_dir: "{{ user_home }}/nerd-fonts"
     fisher_plugins:
       - jorgebucaran/fisher
@@ -67,20 +68,38 @@
       when: ansible_distribution == "Archlinux"
       tags: install
 
-    # 2. Set Fish as user's default shell
+    # # 2. Set Fish as user's default shell
 
-    - name: Check Fish shell path
-      command: which fish
-      register: fish_path
-      changed_when: false
+    # - name: Check Fish shell path
+    #   command: which fish
+    #   register: fish_path
+    #   changed_when: false
 
-    - name: Set Fish as default shell for user
-      user:
-        name: "{{ fish_user }}"
-        shell: "{{ fish_path.stdout }}"
-      when: fish_path.stdout is defined
+    # - name: Set Fish as default shell for user
+    #   user:
+    #     name: "{{ fish_user }}"
+    #     shell: "{{ fish_path.stdout }}"
+    #   when: fish_path.stdout is defined
 
-    # 3. Add ~/.local/bin to PATH in Fish config (idempotent)
+    # 3. Ensure ~/.local/bin directory exists and add to PATH
+
+    - name: Ensure ~/.local/bin directory exists
+      file:
+        path: "{{ user_home }}/.local/bin"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: false
+
+    - name: Ensure ~/.config/fish directory exists
+      file:
+        path: "{{ user_home }}/.config/fish"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: false
 
     - name: Ensure fish_add_path for ~/.local/bin
       lineinfile:
@@ -88,6 +107,10 @@
         create: yes
         line: "fish_add_path -m ~/.local/bin"
         state: present
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0644'
+      become: false
 
     # 4. Install required dependencies
 
@@ -112,13 +135,32 @@
 
     # 5. Patch fd/bat binary names for Ubuntu/Debian
 
+    - name: Find fdfind binary on remote (Ubuntu/Debian)
+      command: "which fdfind"
+      register: fdfind_path
+      changed_when: false
+      failed_when: false  # Don't fail if not found
+      become: false
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Check if batcat exists (Ubuntu/Debian)
+      stat:
+        path: "/usr/bin/batcat"
+      register: batcat_exists
+      when: ansible_facts['os_family'] == 'Debian'
+
     - name: Ensure fd symlink exists as ~/.local/bin/fd (on Ubuntu/Debian)
       file:
-        src: "{{ lookup('pipe', 'which fdfind') }}"
+        src: "{{ fdfind_path.stdout }}"
         dest: "{{ user_home }}/.local/bin/fd"
         state: link
         force: true
-      when: ansible_facts['os_family'] == 'Debian'
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+      when:
+        - ansible_facts['os_family'] == 'Debian'
+        - fdfind_path.rc == 0
+        - fdfind_path.stdout is defined
       become: false
 
     - name: Ensure bat symlink exists as ~/.local/bin/bat (on Ubuntu/Debian)
@@ -127,7 +169,11 @@
         dest: "{{ user_home }}/.local/bin/bat"
         state: link
         force: true
-      when: ansible_facts['os_family'] == 'Debian'
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+      when:
+        - ansible_facts['os_family'] == 'Debian'
+        - batcat_exists.stat.exists
       become: false
 
     # 6. Install FiraCode Nerd Font
@@ -158,21 +204,30 @@
 
     # 7. Install Fisher and plugins
 
+    - name: Check if Fisher is already installed
+      stat:
+        path: "{{ user_home }}/.config/fish/functions/fisher.fish"
+      register: fisher_installed
+      become: false
+
     - name: Install Fisher (plugin manager)
       shell: |
-        curl -sL https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish | source && fish -c 'fisher add jorgebucaran/fisher'
+        curl -sL https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish | fish && fish -c 'fisher install jorgebucaran/fisher'
       args:
         executable: /bin/bash
       become: false
       environment:
         HOME: "{{ user_home }}"
+      when: not fisher_installed.stat.exists
 
     - name: Ensure plugins installed with Fisher
       shell: |
-        fish -c 'for plugin in {{ fisher_plugins | join(" ") }}; fisher install $plugin; end'
+        fish -c 'fisher install {{ item }}'
       become: false
       environment:
         HOME: "{{ user_home }}"
+      loop: "{{ fisher_plugins }}"
+      failed_when: false  # Don't fail if plugin already installed
 
     # 8. Install fzf for Fish
     - name: Clone fzf into ~/.fzf
@@ -183,43 +238,83 @@
         depth: 1
       become: false
 
+    - name: Check if fzf is already installed
+      stat:
+        path: "{{ user_home }}/.fzf/bin/fzf"
+      register: fzf_installed
+      become: false
+
     - name: Install fzf (run install script)
       shell: |
         yes | ~/.fzf/install --all --no-bash --no-zsh --no-update-rc
       become: false
+      environment:
+        HOME: "{{ user_home }}"
+      when: not fzf_installed.stat.exists
 
     # 9. Install virtualfish
 
-    - name: Ensure pip3 exists
-      stat: path=/usr/bin/pip3
-      register: pip3_exists
+    - name: Check for pip3 or pip
+      shell: |
+        which pip3 || which pip
+      register: pip_command
+      changed_when: false
+      failed_when: false
+      become: false
 
-    - name: Install virtualfish via pip
+    - name: Install virtualfish via pip (user install)
       pip:
         name: virtualfish
-        extra_args: --break-system-packages
-        executable: pip3
+        extra_args: --user
+        executable: "{{ pip_command.stdout }}"
       become: false
-      when: pip3_exists.stat.exists
+      when: pip_command.rc == 0
+
+    - name: Check if virtualfish is available
+      shell: |
+        fish -c 'functions -q vf'
+      register: vf_available
+      changed_when: false
+      failed_when: false
+      become: false
+      environment:
+        HOME: "{{ user_home }}"
 
     - name: Ensure 'vf install' called in Fish
       shell: |
         fish -c 'vf install'
       become: false
+      environment:
+        HOME: "{{ user_home }}"
+      when: vf_available.rc == 0
 
     # 10. Byobu Multiplexer
 
+    - name: Ensure .byobu directory exists
+      file:
+        path: "{{ user_home }}/.byobu"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: false
+
     - name: Enable byobu at login (for user)
       shell: byobu-enable
-      become_user: "{{ fish_user }}"
+      become: false
       args:
-        creates: "{{ user_home }}/.byobu/enable"
-      become: true
+        creates: "{{ user_home }}/.byobu/.screen-saver"
+      environment:
+        HOME: "{{ user_home }}"
+      failed_when: false
 
     - name: Ensure .byobu/profile.tmux exists
       file:
         path: "{{ user_home }}/.byobu/profile.tmux"
         state: touch
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0644'
       become: false
 
     - name: Ensure mouse settings in .byobu/profile.tmux
@@ -237,10 +332,21 @@
 
     # 11. Custom Fish Keybindings
 
+    - name: Ensure fish functions directory exists
+      file:
+        path: "{{ user_home }}/.config/fish/functions"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: false
+
     - name: Ensure fish_user_key_bindings.fish exists
       file:
         path: "{{ user_home }}/.config/fish/functions/fish_user_key_bindings.fish"
         state: touch
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
         mode: '0644'
       become: false
 
@@ -249,18 +355,31 @@
         path: "{{ user_home }}/.config/fish/functions/fish_user_key_bindings.fish"
         marker: "# {mark} ANSIBLE FISH KEYBINDINGS"
         block: |
-          bind \x7f backward-delete-char  # Normal Backspace deletes characters
-          bind \b backward-kill-word      # Ctrl+Backspace deletes words
-
-          bind \e\[3\;5~ kill-word  # Bind Ctrl+Delete to delete the next word
+          function fish_user_key_bindings
+              bind \x7f backward-delete-char  # Normal Backspace deletes characters
+              bind \b backward-kill-word      # Ctrl+Backspace deletes words
+              bind \e\[3\;5~ kill-word  # Bind Ctrl+Delete to delete the next word
+          end
       become: false
 
     # 12. Keychain (ssh-agent)
+
+    - name: Ensure fish conf.d directory exists
+      file:
+        path: "{{ user_home }}/.config/fish/conf.d"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: false
 
     - name: Ensure keychain lines in Fish conf.d
       blockinfile:
         path: "{{ user_home }}/.config/fish/conf.d/keychain.fish"
         create: yes
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0644'
         block: |
           if status is-login
               and status is-interactive
