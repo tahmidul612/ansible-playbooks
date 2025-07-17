@@ -24,18 +24,21 @@
       - python3-pip
       - byobu
       - keychain
+      - fontconfig
     plugin_deps_dnf:
       - fd-find
       - bat
       - python3-pip
       - byobu
       - keychain
+      - fontconfig
     plugin_deps_pacman:
       - fd
       - bat
       - python-pip
       - byobu
       - keychain
+      - fontconfig
   tasks:
 
     # 0. Gather user information
@@ -257,11 +260,29 @@
       become_user: "{{ fish_user }}"
       when: firacode_fonts.files | length == 0
 
+    - name: Check if fc-cache is available
+      command: which fc-cache
+      register: fc_cache_exists
+      failed_when: false
+      changed_when: false
+      become: true
+      become_user: "{{ fish_user }}"
+      when: firacode_fonts.files | length == 0
+
     - name: Update font cache
       command: fc-cache -fv
       become: true
       become_user: "{{ fish_user }}"
-      when: firacode_fonts.files | length == 0
+      when: 
+        - firacode_fonts.files | length == 0
+        - fc_cache_exists.rc == 0
+
+    - name: Warn if fc-cache not available
+      debug:
+        msg: "fc-cache not found on system. Fonts may not be immediately available until system restart or manual font refresh."
+      when: 
+        - firacode_fonts.files | length == 0
+        - fc_cache_exists.rc != 0
 
     - name: Clean up temporary font directory
       file:
