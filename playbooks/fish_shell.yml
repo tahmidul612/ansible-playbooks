@@ -301,9 +301,20 @@
       become: true
       become_user: "{{ fish_user }}"
 
+    - name: Download Fisher installation script
+      get_url:
+        url: https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish
+        dest: "{{ user_home }}/.config/fish/functions/fisher.fish"
+        mode: '0644'
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+      become: true
+      become_user: "{{ fish_user }}"
+      when: not fisher_installed.stat.exists
+
     - name: Install Fisher (plugin manager)
       shell: |
-        curl -sL https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish | fish && fish -c 'fisher install jorgebucaran/fisher'
+        fish -c 'fisher install jorgebucaran/fisher'
       args:
         executable: /bin/bash
       become: true
@@ -311,6 +322,7 @@
       environment:
         HOME: "{{ user_home }}"
       when: not fisher_installed.stat.exists
+      failed_when: false  # Don't fail if Fisher is already installed
 
     - name: Ensure plugins installed with Fisher
       shell: |
