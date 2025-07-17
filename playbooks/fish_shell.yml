@@ -523,8 +523,8 @@
 
     - name: Show manual steps/advice
       debug:
-        msg: |
-          Some steps still require manual actions:
-          - Customize your Fish prompt with 'vf new myvirtualenv; which python' and prompt add-ins as needed.
-          - For Sponge, to purge only on exit: add 'set sponge_purge_only_on_exit true' in your config.fish or run in shell.
-          - To autoload SSH keys, use the command: set -Ua SSH_KEYS_TO_AUTOLOAD ~/.ssh/{key1,key2,key3,key4}
+        msg:
+          - "Some steps still require manual actions:"
+          - "- Customize your Fish prompt with 'vf new myvirtualenv; which python' and prompt add-ins as needed."
+          - "- For Sponge, to purge only on exit: add 'set sponge_purge_only_on_exit true' in your config.fish or run in shell."
+          - "- To autoload SSH keys, use the command: set -Ua SSH_KEYS_TO_AUTOLOAD ~/.ssh/{key1,key2,key3,key4}"
