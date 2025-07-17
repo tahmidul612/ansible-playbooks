@@ -1,0 +1,153 @@
+---
+- hosts: all
+  become: true
+
+  vars:
+    # Get the actual remote user properly - ansible_user_id is the current user's username
+    docker_users: ["{{ ansible_user | default(ansible_user) | default(ansible_ssh_user) }}"]
+    docker_pkg: "docker-ce"
+    docker_group: "docker"
+
+  tasks:
+    - name: Check if system is Ubuntu
+      ansible.builtin.assert:
+        that: "ansible_facts['os_family'] == 'Debian' and 'Ubuntu' in ansible_facts['distribution']"
+        fail_msg: "This playbook is intended for Ubuntu systems only."
+
+    - name: Install aptitude if not present
+      apt:
+        name: aptitude
+        state: latest
+        update_cache: true
+      register: aptitude_install
+      retries: 3
+      delay: 10
+      until: aptitude_install is succeeded
+
+    - name: Install required system packages
+      apt:
+        pkg:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - software-properties-common
+          - python3-pip
+          - virtualenv
+          - python3-setuptools
+        state: latest
+        update_cache: true
+      register: system_packages_install
+      retries: 3
+      delay: 10
+      until: system_packages_install is succeeded
+
+    - name: Ensure docker GPG key is present
+      apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+      register: docker_gpg_key
+      until: docker_gpg_key is succeeded
+      retries: 3
+      delay: 5
+
+    - name: Add Docker apt repository
+      apt_repository:
+        repo: deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_facts['lsb']['codename'] }} stable
+        state: present
+      register: repo_result
+      until: repo_result is succeeded
+      retries: 3
+      delay: 5
+
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+
+    - name: Install Docker Engine
+      apt:
+        name: "{{ docker_pkg }}"
+        state: latest
+      register: docker_install
+      retries: 3
+      delay: 10
+      until: docker_install is succeeded
+
+    - name: Ensure Docker service is started
+      service:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Install Docker Module for Python
+      pip:
+        name: docker
+      register: docker_py_mod
+      retries: 3
+      delay: 10
+      until: docker_py_mod is succeeded
+
+    - name: Ensure Docker group exists
+      group:
+        name: "{{ docker_group }}"
+        state: present
+
+    - name: Debug user information before adding to docker group
+      debug:
+        msg: |
+          ansible_user: {{ ansible_user | default('undefined') }}
+          ansible_user_id: {{ ansible_user_id | default('undefined') }}
+          ansible_ssh_user: {{ ansible_ssh_user | default('undefined') }}
+          docker_users: {{ docker_users }}
+          Current effective user: {{ ansible_facts['user_id'] | default('undefined') }}
+
+    - name: Add users to docker group
+      user:
+        name: "{{ item }}"
+        groups: "{{ docker_group }}"
+        append: yes
+      with_items: "{{ docker_users }}"
+      become: true
+      register: docker_group_add
+
+    - name: Verify user was added to docker group
+      shell: "groups {{ item }}"
+      with_items: "{{ docker_users }}"
+      register: verify_groups
+      changed_when: false
+
+    - name: Display group membership verification
+      debug:
+        msg: "User {{ item.item }} groups: {{ item.stdout }}"
+      with_items: "{{ verify_groups.results }}"
+
+    - name: Check if Docker can run without sudo (post-install check)
+      command: "docker run --rm hello-world"
+      become: false
+      become_user: "{{ ansible_user_id | default(ansible_user) | default(ansible_ssh_user) }}"
+      register: docker_nonroot_check
+      failed_when: docker_nonroot_check.rc != 0
+      changed_when: false
+      environment:
+        PATH: "/usr/bin:/usr/local/bin:/bin:{{ ansible_env.PATH }}"
+      ignore_errors: true
+
+    - name: Display message if need to re-login
+      debug:
+        msg: |
+          "You have been added to the docker group for non-root Docker usage.
+          You MUST log out and log back in for this to take effect on new sessions.
+          Try: exit, then re-ssh, and run 'docker run hello-world' as your regular user."
+      when: docker_nonroot_check is failed
+
+    - name: Ensure hello-world image is present (test install)
+      docker_image:
+        name: hello-world
+        source: pull
+
+    - name: Test Docker service (as root)
+      command: "docker run --rm hello-world"
+      register: docker_test_output
+      until: docker_test_output.rc == 0
+      retries: 3
+      delay: 5
+      changed_when: false
