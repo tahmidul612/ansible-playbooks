@@ -211,6 +211,66 @@
 
     # 6. Install FiraCode Nerd Font
 
+    - name: Ensure fonts directory exists
+      file:
+        path: "{{ user_home }}/.local/share/fonts"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Check if FiraCode Nerd Font is already installed
+      find:
+        paths: "{{ user_home }}/.local/share/fonts"
+        patterns: "*FiraCode*"
+      register: firacode_fonts
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Create temporary directory for font download
+      tempfile:
+        state: directory
+      register: font_temp_dir
+      become: true
+      become_user: "{{ fish_user }}"
+      when: firacode_fonts.files | length == 0
+
+    - name: Download FiraCode Nerd Font
+      get_url:
+        url: "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/FiraCode.tar.xz"
+        dest: "{{ font_temp_dir.path }}/FiraCode.tar.xz"
+        mode: '0644'
+      become: true
+      become_user: "{{ fish_user }}"
+      when: firacode_fonts.files | length == 0
+
+    - name: Extract FiraCode font archive
+      unarchive:
+        src: "{{ font_temp_dir.path }}/FiraCode.tar.xz"
+        dest: "{{ user_home }}/.local/share/fonts/"
+        remote_src: yes
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+      become: true
+      become_user: "{{ fish_user }}"
+      when: firacode_fonts.files | length == 0
+
+    - name: Update font cache
+      command: fc-cache -fv
+      become: true
+      become_user: "{{ fish_user }}"
+      when: firacode_fonts.files | length == 0
+
+    - name: Clean up temporary font directory
+      file:
+        path: "{{ font_temp_dir.path }}"
+        state: absent
+      become: true
+      become_user: "{{ fish_user }}"
+      when: firacode_fonts.files | length == 0
+
     - name: Clone Nerd Fonts repo
       git:
         repo: "https://github.com/ryanoasis/nerd-fonts"
