@@ -292,32 +292,6 @@
       become_user: "{{ fish_user }}"
       when: firacode_fonts.files | length == 0
 
-    - name: Clone Nerd Fonts repo
-      git:
-        repo: "https://github.com/ryanoasis/nerd-fonts"
-        dest: "{{ nerd_fonts_dir }}"
-        clone: yes
-        bare: no
-        update: yes
-      become: false
-
-    - name: Enable sparse checkout for FiraCode
-      shell: |
-        git sparse-checkout init --cone
-        git sparse-checkout set patched-fonts/FiraCode
-      args:
-        chdir: "{{ nerd_fonts_dir }}"
-      become: true
-      become_user: "{{ fish_user }}"
-
-    - name: Install FiraCode font
-      shell: |
-        ./install.sh FiraCode
-      args:
-        chdir: "{{ nerd_fonts_dir }}"
-      become: true
-      become_user: "{{ fish_user }}"
-
     # 7. Install Fisher and plugins
 
     - name: Check if Fisher is already installed
