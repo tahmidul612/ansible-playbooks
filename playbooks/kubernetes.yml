@@ -1,6 +1,22 @@
 ---
-- name: Import Docker setup
+- name: Check for existing Docker installation
+  hosts: all
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Check if Docker is already installed
+      ansible.builtin.command: docker --version
+      register: docker_check
+      ignore_errors: true
+
+    - name: Set fact if Docker is missing
+      set_fact:
+        docker_missing: "{{ docker_check.rc != 0 }}"
+
+# Only run the Docker install playbook if missing
+- name: Install Docker if needed
   import_playbook: docker.yml
+  when: hostvars[inventory_hostname].docker_missing | default(true)
 
 - name: Install Kubernetes components
   hosts: all
