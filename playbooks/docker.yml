@@ -1,127 +1,103 @@
 ---
-- hosts: all
+- name: Install Docker
+  hosts: all
   become: true
+  gather_facts: true
 
   vars:
     docker_users: ["{{ ansible_user | default(ansible_ssh_user) }}"]
-    docker_pkg: "docker-ce"
-    docker_group: "docker"
+    docker_pkg: docker-ce
+    docker_group: docker
+    docker_daemon_config: |
+      {
+        "exec-opts": ["native.cgroupdriver=systemd"]
+      }
 
   tasks:
-    - name: Check if Docker is already installed
-      command: docker --version
-      register: docker_version
-      ignore_errors: true
+    - name: Uninstall old versions of Docker
+      ansible.builtin.apt:
+        name:
+          - docker
+          - docker-engine
+          - docker.io
+          - containerd
+          - runc
+        state: absent
+        purge: yes
+        autoremove: yes
+
+    - name: Add Docker GPG apt key
+      ansible.builtin.apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+
+    - name: Get Debian/Ubuntu codename
+      ansible.builtin.command:
+        cmd: lsb_release -cs
+      register: codename_result
       changed_when: false
 
-    - name: Docker installation block (only if Docker is missing)
-      block:
-        - name: Check if system is Ubuntu
-          ansible.builtin.assert:
-            that: "ansible_facts['os_family'] == 'Debian' and 'Ubuntu' in ansible_facts['distribution']"
-            fail_msg: "This playbook is intended for Ubuntu systems only."
+    - name: Add Docker repository
+      ansible.builtin.apt_repository:
+        repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ codename_result.stdout }} stable"
+        filename: docker
+        state: present
+        update_cache: yes
 
-        - name: Install aptitude if not present
-          apt:
-            name: aptitude
-            state: present
-            update_cache: true
-          register: aptitude_install
-          retries: 3
-          delay: 10
-          until: aptitude_install is succeeded
+    - name: Install Docker engine
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-compose-plugin
+        state: present
+        update_cache: yes
 
-        - name: Install required system packages
-          apt:
-            pkg:
-              - apt-transport-https
-              - ca-certificates
-              - curl
-              - software-properties-common
-              - python3-pip
-              - virtualenv
-              - python3-setuptools
-            state: present
-            update_cache: true
-          register: system_packages_install
-          retries: 3
-          delay: 10
-          until: system_packages_install is succeeded
+    - name: Create Docker config directory
+      ansible.builtin.file:
+        path: /etc/docker
+        state: directory
+        mode: '0755'
 
-        - name: Ensure docker GPG key is present
-          apt_key:
-            url: https://download.docker.com/linux/ubuntu/gpg
-            state: present
-          register: docker_gpg_key
-          until: docker_gpg_key is succeeded
-          retries: 3
-          delay: 5
+    - name: Configure Docker to use systemd as cgroup driver
+      ansible.builtin.copy:
+        dest: /etc/docker/daemon.json
+        content: "{{ docker_daemon_config }}"
+        mode: '0755'
 
-        - name: Add Docker apt repository
-          apt_repository:
-            repo: deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_facts['lsb']['codename'] }} stable
-            state: present
-          register: repo_result
-          until: repo_result is succeeded
-          retries: 3
-          delay: 5
-
-        - name: Update apt cache
-          apt:
-            update_cache: yes
-
-        - name: Install Docker Engine (present)
-          apt:
-            name: "{{ docker_pkg }}"
-            state: present
-          register: docker_install
-          retries: 3
-          delay: 10
-          until: docker_install is succeeded
-
-        - name: Ensure Docker service is started
-          service:
-            name: docker
-            state: started
-            enabled: yes
-
-        - name: Install Docker Module for Python
-          pip:
-            name: docker
-          register: docker_py_mod
-          retries: 3
-          delay: 10
-          until: docker_py_mod is succeeded
-
-      when: docker_version.rc != 0
+    - name: Restart Docker to apply config
+      ansible.builtin.service:
+        name: docker
+        state: restarted
+        enabled: yes
 
     - name: Ensure Docker group exists
-      group:
+      ansible.builtin.group:
         name: "{{ docker_group }}"
         state: present
 
-    - name: Add users to docker group
-      user:
+    - name: Add users to Docker group
+      ansible.builtin.user:
         name: "{{ item }}"
         groups: "{{ docker_group }}"
         append: yes
-      with_items: "{{ docker_users }}"
-      become: true
+      loop: "{{ docker_users }}"
       register: docker_group_add
 
-    - name: Verify user was added to docker group
-      shell: "groups {{ item }}"
-      with_items: "{{ docker_users }}"
+    - name: Verify user was added to Docker group
+      ansible.builtin.shell: "groups {{ item }}"
+      loop: "{{ docker_users }}"
       register: verify_groups
       changed_when: false
 
     - name: Display group membership verification
-      debug:
+      ansible.builtin.debug:
         msg: "User {{ item.item }} groups: {{ item.stdout }}"
-      with_items: "{{ verify_groups.results }}"
+      loop: "{{ verify_groups.results }}"
 
     - name: Check if Docker can run without sudo (post-install check)
-      command: "docker run --rm hello-world"
+      ansible.builtin.command: "docker run --rm hello-world"
       become: false
       become_user: "{{ ansible_user_id | default(ansible_user) | default(ansible_ssh_user) }}"
       register: docker_nonroot_check
@@ -132,7 +108,7 @@
       ignore_errors: true
 
     - name: Display message if need to re-login
-      debug:
+      ansible.builtin.debug:
         msg: |
           "You have been added to the docker group for non-root Docker usage.
           You MUST log out and log back in for this to take effect on new sessions.
@@ -140,12 +116,12 @@
       when: docker_nonroot_check is failed
 
     - name: Ensure hello-world image is present (test install)
-      docker_image:
+      community.docker.docker_image:
         name: hello-world
         source: pull
 
     - name: Test Docker service (as root)
-      command: "docker run --rm hello-world"
+      ansible.builtin.command: "docker run --rm hello-world"
       register: docker_test_output
       until: docker_test_output.rc == 0
       retries: 3
