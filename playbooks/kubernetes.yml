@@ -1,0 +1,273 @@
+---
+- name: Import Docker setup
+  import_playbook: docker.yml
+
+- name: Install Kubernetes components
+  hosts: all
+  become: true
+  vars:
+    kubernetes_packages:
+      - kubelet
+      - kubeadm
+      - kubectl
+  tasks:
+    - name: Install required dependencies
+      apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+        state: present
+        update_cache: yes
+
+    - name: Create directory for Kubernetes apt keyring
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Download Kubernetes apt repository GPG key
+      ansible.builtin.shell: |
+        curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.29/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-archive-keyring.gpg
+      args:
+        creates: /etc/apt/keyrings/kubernetes-archive-keyring.gpg
+
+    - name: Add Kubernetes apt repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/kubernetes.list
+        content: "deb [signed-by=/etc/apt/keyrings/kubernetes-archive-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.29/deb/ /"
+        owner: root
+        group: root
+        mode: '0644'
+
+    # <<< cri-dockerd setup: Install requirements, build or install cri-dockerd, and configure service >>>
+    - name: Install golang (for cri-dockerd compilation if needed)
+      apt:
+        name: golang-go
+        state: present
+      when: ansible_architecture == 'x86_64'  # Optional; can adjust architecture filter
+
+    - name: Download cri-dockerd release binary
+      get_url:
+        url: "https://github.com/Mirantis/cri-dockerd/releases/download/v0.3.18/cri-dockerd-0.3.18.amd64.tgz"
+        dest: /tmp/cri-dockerd.tgz
+        mode: '0644'
+      when: ansible_architecture == 'x86_64'
+      register: cri_dockerd_download
+
+    - name: Extract cri-dockerd binary
+      unarchive:
+        src: /tmp/cri-dockerd.tgz
+        dest: /usr/local/bin/
+        remote_src: yes
+      when: cri_dockerd_download is changed
+
+    - name: Ensure cri-dockerd binary is executable
+      file:
+        path: /usr/local/bin/cri-dockerd
+        mode: '0755'
+        state: file
+
+    - name: Download cri-dockerd systemd service files
+      get_url:
+        url: "https://raw.githubusercontent.com/Mirantis/cri-dockerd/v0.3.15/packaging/systemd/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: '0644'
+      with_items:
+        - cri-docker.service
+        - cri-docker.socket
+
+    - name: Update cri-dockerd systemd service to point to correct binary location
+      replace:
+        path: /etc/systemd/system/cri-docker.service
+        regexp: '^ExecStart=.*'
+        replace: 'ExecStart=/usr/local/bin/cri-dockerd --container-runtime-endpoint fd://'
+
+    - name: Reload systemd daemon
+      systemd:
+        daemon_reload: yes
+
+    - name: Enable and start cri-docker services
+      systemd:
+        name: "{{ item }}"
+        state: started
+        enabled: yes
+      loop:
+        - cri-docker.socket
+        - cri-docker.service
+
+    - name: Install Kubernetes packages
+      apt:
+        name: "{{ kubernetes_packages }}"
+        state: present
+        update_cache: yes
+
+    - name: Disable swap (required by kubeadm)
+      command: swapoff -a
+      when: ansible_swaptotal_mb > 0
+
+    - name: Ensure swap is disabled on boot
+      replace:
+        path: /etc/fstab
+        regexp: '^([^#].*\s+swap\s+)'
+        replace: '# \1'
+
+    - name: Hold Kubernetes packages at current version
+      ansible.builtin.shell: "apt-mark hold {{ kubernetes_packages | join(' ') }}"
+
+    - name: Configure Kubernetes to use cri-dockerd by default
+      copy:
+        dest: /etc/default/kubelet
+        content: |
+          KUBELET_EXTRA_ARGS=--container-runtime=remote --container-runtime-endpoint=unix:///var/run/cri-dockerd.sock
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Restart kubelet to pick up runtime changes
+      systemd:
+        name: kubelet
+        state: restarted
+        enabled: yes
+
+    - name: Ensure required Kubernetes ports are open
+      ufw:
+        rule: allow
+        port: "{{ item }}"
+        proto: tcp
+      with_items:
+        - 6443    # Kubernetes API server
+        - 2379:2380 # etcd server client API
+        - 10250   # Kubelet API
+        - 10251   # kube-scheduler
+        - 10252   # kube-controller-manager
+        - 10255   # Read-only Kubelet API port (optional)
+        - 179     # Calico BGP, if ever used
+        - 8472    # Flannel VXLAN
+      ignore_errors: true
+
+- name: Initialize master node
+  hosts: all
+  become: true
+  tasks:
+    - name: Check if master is already initialized
+      stat:
+        path: /etc/kubernetes/admin.conf
+      register: kubeadm_init_stat
+      when: kube_role is defined and kube_role == "master"
+
+    - name: Initialize Kubernetes master
+      command: kubeadm init --pod-network-cidr=10.244.0.0/16
+      when:
+        - kube_role is defined and kube_role == "master"
+        - not kubeadm_init_stat.stat.exists
+      register: kubeadm_init
+
+    - name: Ensure .kube directory exists for admin
+      file:
+        path: "/home/{{ ansible_user }}/.kube"
+        state: directory
+        owner: "{{ ansible_user }}"
+        mode: "0700"
+      when:
+        - kube_role is defined and kube_role == "master"
+        - not kubeadm_init_stat.stat.exists
+
+    - name: Copy admin.conf to user's kube config
+      command: cp -i /etc/kubernetes/admin.conf /home/{{ ansible_user }}/.kube/config
+      args:
+        creates: "/home/{{ ansible_user }}/.kube/config"
+      when:
+        - kube_role is defined and kube_role == "master"
+        - not kubeadm_init_stat.stat.exists
+
+    - name: Ensure .kube/config ownership
+      file:
+        path: "/home/{{ ansible_user }}/.kube/config"
+        owner: "{{ ansible_user }}"
+        mode: "0600"
+      when:
+        - kube_role is defined and kube_role == "master"
+        - not kubeadm_init_stat.stat.exists
+
+    - name: Wait for kube-apiserver to be ready
+      shell: "kubectl version --kubeconfig /etc/kubernetes/admin.conf"
+      register: kubectl_check
+      until: kubectl_check.rc == 0
+      retries: 10
+      delay: 10
+      when:
+        - kube_role is defined and kube_role == "master"
+        - not kubeadm_init_stat.stat.exists
+
+    - name: Install Flannel CNI network (if not present)
+      shell: |
+        kubectl get pods -n kube-system --kubeconfig /etc/kubernetes/admin.conf | grep kube-flannel
+        if [ $? -ne 0 ]; then
+          kubectl apply -f https://raw.githubusercontent.com/coreos/flannel/master/Documentation/kube-flannel.yml --kubeconfig /etc/kubernetes/admin.conf
+        fi
+      args:
+        executable: /bin/bash
+      when: kube_role is defined and kube_role == "master"
+
+    - name: Get join command if already initialized
+      shell: kubeadm token create --print-join-command
+      register: join_command
+      changed_when: false
+      when:
+        - kube_role is defined and kube_role == "master"
+        - kubeadm_init_stat.stat.exists
+
+    - name: Extract join command from init output
+      set_fact:
+        kube_join_cmd: "{{ kubeadm_init.stdout | regex_search('kubeadm join.*', '\\n') }}"
+      when:
+        - kube_role is defined and kube_role == "master"
+        - kubeadm_init is defined and kubeadm_init.stdout is defined
+        - not kubeadm_init_stat.stat.exists
+
+    - name: Use join_command from `kubeadm token create` if already initialized
+      set_fact:
+        kube_join_cmd: "{{ join_command.stdout }}"
+      when:
+        - kube_role is defined and kube_role == "master"
+        - kubeadm_init_stat.stat.exists
+
+    - name: Set join command for all hosts (run once)
+      add_host:
+        name: "all"
+        cluster_join_cmd: "{{ kube_join_cmd }}"
+      when:
+        - kube_role is defined and kube_role == "master"
+      run_once: true
+      delegate_to: localhost
+
+- name: Join worker nodes to the cluster
+  hosts: all
+  become: true
+  tasks:
+    - name: Check if node already joined cluster
+      stat:
+        path: /etc/kubernetes/kubelet.conf
+      register: kubelet_conf
+
+    - name: Get cluster join command from hostvars
+      set_fact:
+        join_command_from_hostvars: "{{ hostvars['all'].cluster_join_cmd | default('') }}"
+      when: kube_role is defined and kube_role == "worker"
+
+    - name: Join node to Kubernetes cluster
+      shell: "{{ join_command_from_hostvars }} --ignore-preflight-errors=all"
+      when:
+        - kube_role is defined and kube_role == "worker"
+        - not kubelet_conf.stat.exists
+        - join_command_from_hostvars | length > 0
+
+    - name: Report if node is already part of cluster
+      debug:
+        msg: "Node already joined the cluster."
+      when:
+        - kube_role is defined and kube_role == "worker"
+        - kubelet_conf.stat.exists
