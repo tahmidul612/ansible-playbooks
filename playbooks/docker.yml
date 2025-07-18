@@ -4,7 +4,7 @@
 
   vars:
     # Get the actual remote user properly - ansible_user_id is the current user's username
-    docker_users: ["{{ ansible_user | default(ansible_user) | default(ansible_ssh_user) }}"]
+    docker_users: ["{{ ansible_user | default(ansible_ssh_user) }}"]
     docker_pkg: "docker-ce"
     docker_group: "docker"
 
