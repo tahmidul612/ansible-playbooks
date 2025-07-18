@@ -206,6 +206,15 @@
         - { key: net.bridge.bridge-nf-call-ip6tables, value: 1 }
         - { key: net.ipv4.ip_forward, value: 1 }
 
+    # At the start of tasks in the "Kubernetes cluster setup" play
+    - name: Get public IP for this node
+      shell: "curl -s http://ifconfig.me"
+      register: public_ip_raw
+      changed_when: false
+
+    - set_fact:
+        advertise_address: "{{ public_ip_raw.stdout }}"
+
     # ----- CONTROL PLANE NODE BLOCK -----
     - block:
         - name: Clean up stale Kubernetes manifests/data
