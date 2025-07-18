@@ -187,35 +187,7 @@
         - { key: net.ipv4.ip_forward, value: 1 }
       when:
         - kube_role is defined and kube_role == "master"
-        - not kubeadm_init_stat.stat.exists
       register: kubeadm_init
-
-    - name: Ensure .kube directory exists for admin
-      file:
-        path: "/home/{{ ansible_user }}/.kube"
-        state: directory
-        owner: "{{ ansible_user }}"
-        mode: "0700"
-      when:
-        - kube_role is defined and kube_role == "master"
-        - not kubeadm_init_stat.stat.exists
-
-    - name: Copy admin.conf to user's kube config
-      command: cp -i /etc/kubernetes/admin.conf /home/{{ ansible_user }}/.kube/config
-      args:
-        creates: "/home/{{ ansible_user }}/.kube/config"
-      when:
-        - kube_role is defined and kube_role == "master"
-        - not kubeadm_init_stat.stat.exists
-
-    - name: Ensure .kube/config ownership
-      file:
-        path: "/home/{{ ansible_user }}/.kube/config"
-        owner: "{{ ansible_user }}"
-        mode: "0600"
-      when:
-        - kube_role is defined and kube_role == "master"
-        - not kubeadm_init_stat.stat.exists
 
     - name: Check if master is already initialized
       stat:
@@ -225,16 +197,35 @@
 
     - name: Initialize Kubernetes master
       command: kubeadm init --pod-network-cidr=10.244.0.0/16 --cri-socket unix:///var/run/cri-dockerd.sock
-
-    - name: Wait for kube-apiserver to be ready
-      shell: "kubectl version --kubeconfig /etc/kubernetes/admin.conf"
-      register: kubectl_check
-      until: kubectl_check.rc == 0
-      retries: 10
-      delay: 10
+      register: kubeadm_init
       when:
         - kube_role is defined and kube_role == "master"
         - not kubeadm_init_stat.stat.exists
+
+    - name: Ensure .kube directory exists for admin
+      file:
+        path: "/home/{{ ansible_user }}/.kube"
+        state: directory
+        owner: "{{ ansible_user }}"
+        mode: "0700"
+      when:
+        - kube_role is defined and kube_role == "master"
+        - kubeadm_init is defined
+        - kubeadm_init.rc is defined
+        - kubeadm_init.rc == 0
+
+    - name: Copy admin.conf to user's kube config
+      copy:
+        src: /etc/kubernetes/admin.conf
+        dest: "/home/{{ ansible_user }}/.kube/config"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0600"
+      when:
+        - kube_role is defined and kube_role == "master"
+        - kubeadm_init is defined
+        - kubeadm_init.rc is defined
+        - kubeadm_init.rc == 0
 
     - name: Install Flannel CNI network (if not present)
       shell: |
@@ -260,7 +251,6 @@
       when:
         - kube_role is defined and kube_role == "master"
         - kubeadm_init is defined and kubeadm_init.stdout is defined
-        - not kubeadm_init_stat.stat.exists
 
     - name: Use join_command from `kubeadm token create` if already initialized
       set_fact:
