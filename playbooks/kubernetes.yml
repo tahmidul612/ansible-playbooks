@@ -242,6 +242,14 @@
 
     - name: Wait until Kubernetes API server is responding
       shell: "kubectl get --raw='/healthz' --kubeconfig /etc/kubernetes/admin.conf"
+    - name: Configure Kubernetes to use cri-dockerd by default
+      copy:
+        dest: /etc/default/kubelet
+        content: |
+          KUBELET_EXTRA_ARGS=--container-runtime-endpoint=unix:///var/run/cri-dockerd.sock
+        owner: root
+        group: root
+        mode: '0644'
       register: apiserver_health
       delay: 5
       retries: 30
