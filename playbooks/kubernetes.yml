@@ -195,6 +195,19 @@
       register: kubeadm_init_stat
       when: kube_role is defined and kube_role == "master"
 
+    - name: Cleanup stale kubeadm manifests and data if present
+      file:
+        path: "{{ item }}"
+        state: absent
+      with_items:
+        - /etc/kubernetes/manifests/kube-apiserver.yaml
+        - /etc/kubernetes/manifests/kube-controller-manager.yaml
+        - /etc/kubernetes/manifests/kube-scheduler.yaml
+        - /etc/kubernetes/manifests/etcd.yaml
+        - /etc/kubernetes/pki
+        - /var/lib/etcd
+      become: true
+
     - name: Initialize Kubernetes master
       command: kubeadm init --pod-network-cidr=10.244.0.0/16 --cri-socket unix:///var/run/cri-dockerd.sock
       register: kubeadm_init
