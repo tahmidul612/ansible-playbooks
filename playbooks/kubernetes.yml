@@ -30,14 +30,14 @@
 
     - name: Download Kubernetes apt repository GPG key
       ansible.builtin.shell: |
-        curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.29/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-archive-keyring.gpg
+        curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.33/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-archive-keyring.gpg
       args:
         creates: /etc/apt/keyrings/kubernetes-archive-keyring.gpg
 
     - name: Add Kubernetes apt repository
       ansible.builtin.copy:
         dest: /etc/apt/sources.list.d/kubernetes.list
-        content: "deb [signed-by=/etc/apt/keyrings/kubernetes-archive-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.29/deb/ /"
+        content: "deb [signed-by=/etc/apt/keyrings/kubernetes-archive-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.33/deb/ /"
         owner: root
         group: root
         mode: '0644'
@@ -155,14 +155,36 @@
   hosts: all
   become: true
   tasks:
-    - name: Check if master is already initialized
-      stat:
-        path: /etc/kubernetes/admin.conf
-      register: kubeadm_init_stat
-      when: kube_role is defined and kube_role == "master"
+    - name: Ensure br_netfilter module is loaded
+      modprobe:
+        name: br_netfilter
+        state: present
 
-    - name: Initialize Kubernetes master
-      command: kubeadm init --pod-network-cidr=10.244.0.0/16
+    - name: Ensure overlay module is loaded
+      modprobe:
+        name: overlay
+        state: present
+
+    - name: Ensure kernel modules are loaded at boot
+      copy:
+        dest: /etc/modules-load.d/k8s.conf
+        content: |
+          br_netfilter
+          overlay
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Set required sysctl params for Kubernetes networking
+      sysctl:
+        name: "{{ item.key }}"
+        value: "{{ item.value }}"
+        state: present
+        reload: yes
+      loop:
+        - { key: net.bridge.bridge-nf-call-iptables, value: 1 }
+        - { key: net.bridge.bridge-nf-call-ip6tables, value: 1 }
+        - { key: net.ipv4.ip_forward, value: 1 }
       when:
         - kube_role is defined and kube_role == "master"
         - not kubeadm_init_stat.stat.exists
@@ -194,6 +216,15 @@
       when:
         - kube_role is defined and kube_role == "master"
         - not kubeadm_init_stat.stat.exists
+
+    - name: Check if master is already initialized
+      stat:
+        path: /etc/kubernetes/admin.conf
+      register: kubeadm_init_stat
+      when: kube_role is defined and kube_role == "master"
+
+    - name: Initialize Kubernetes master
+      command: kubeadm init --pod-network-cidr=10.244.0.0/16 --cri-socket unix:///var/run/cri-dockerd.sock
 
     - name: Wait for kube-apiserver to be ready
       shell: "kubectl version --kubeconfig /etc/kubernetes/admin.conf"
@@ -262,7 +293,7 @@
       when: kube_role is defined and kube_role == "worker"
 
     - name: Join node to Kubernetes cluster
-      shell: "{{ join_command_from_hostvars }} --ignore-preflight-errors=all"
+      shell: "{{ join_command_from_hostvars }} --cri-socket unix:///var/run/cri-dockerd.sock --ignore-preflight-errors=all"
       when:
         - kube_role is defined and kube_role == "worker"
         - not kubelet_conf.stat.exists
