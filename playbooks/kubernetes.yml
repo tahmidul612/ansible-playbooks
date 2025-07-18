@@ -240,6 +240,26 @@
         - kubeadm_init.rc is defined
         - kubeadm_init.rc == 0
 
+    - name: Wait until Kubernetes API server is responding
+      shell: "kubectl get --raw='/healthz' --kubeconfig /etc/kubernetes/admin.conf"
+      register: apiserver_health
+      delay: 5
+      retries: 30
+      until: apiserver_health.rc == 0
+      changed_when: false
+      when:
+        - kube_role is defined and kube_role == "master"
+
+    - name: Apply Flannel CNI manifest if not present
+      shell: |
+        kubectl get pods --no-headers -n kube-system --kubeconfig /etc/kubernetes/admin.conf | grep kube-flannel
+        if [ $? -ne 0 ]; then
+          kubectl apply -f https://raw.githubusercontent.com/coreos/flannel/master/Documentation/kube-flannel.yml --kubeconfig /etc/kubernetes/admin.conf --validate=false
+        fi
+      args:
+        executable: /bin/bash
+      when: kube_role is defined and kube_role == "master"
+
     - name: Install Flannel CNI network (if not present)
       shell: |
         kubectl get pods -n kube-system --kubeconfig /etc/kubernetes/admin.conf | grep kube-flannel
