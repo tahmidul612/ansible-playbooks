@@ -3,102 +3,102 @@
   become: true
 
   vars:
-    # Get the actual remote user properly - ansible_user_id is the current user's username
     docker_users: ["{{ ansible_user | default(ansible_ssh_user) }}"]
     docker_pkg: "docker-ce"
     docker_group: "docker"
 
   tasks:
-    - name: Check if system is Ubuntu
-      ansible.builtin.assert:
-        that: "ansible_facts['os_family'] == 'Debian' and 'Ubuntu' in ansible_facts['distribution']"
-        fail_msg: "This playbook is intended for Ubuntu systems only."
+    - name: Check if Docker is already installed
+      command: docker --version
+      register: docker_version
+      ignore_errors: true
+      changed_when: false
 
-    - name: Install aptitude if not present
-      apt:
-        name: aptitude
-        state: latest
-        update_cache: true
-      register: aptitude_install
-      retries: 3
-      delay: 10
-      until: aptitude_install is succeeded
+    - name: Docker installation block (only if Docker is missing)
+      block:
+        - name: Check if system is Ubuntu
+          ansible.builtin.assert:
+            that: "ansible_facts['os_family'] == 'Debian' and 'Ubuntu' in ansible_facts['distribution']"
+            fail_msg: "This playbook is intended for Ubuntu systems only."
 
-    - name: Install required system packages
-      apt:
-        pkg:
-          - apt-transport-https
-          - ca-certificates
-          - curl
-          - software-properties-common
-          - python3-pip
-          - virtualenv
-          - python3-setuptools
-        state: latest
-        update_cache: true
-      register: system_packages_install
-      retries: 3
-      delay: 10
-      until: system_packages_install is succeeded
+        - name: Install aptitude if not present
+          apt:
+            name: aptitude
+            state: present
+            update_cache: true
+          register: aptitude_install
+          retries: 3
+          delay: 10
+          until: aptitude_install is succeeded
 
-    - name: Ensure docker GPG key is present
-      apt_key:
-        url: https://download.docker.com/linux/ubuntu/gpg
-        state: present
-      register: docker_gpg_key
-      until: docker_gpg_key is succeeded
-      retries: 3
-      delay: 5
+        - name: Install required system packages
+          apt:
+            pkg:
+              - apt-transport-https
+              - ca-certificates
+              - curl
+              - software-properties-common
+              - python3-pip
+              - virtualenv
+              - python3-setuptools
+            state: present
+            update_cache: true
+          register: system_packages_install
+          retries: 3
+          delay: 10
+          until: system_packages_install is succeeded
 
-    - name: Add Docker apt repository
-      apt_repository:
-        repo: deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_facts['lsb']['codename'] }} stable
-        state: present
-      register: repo_result
-      until: repo_result is succeeded
-      retries: 3
-      delay: 5
+        - name: Ensure docker GPG key is present
+          apt_key:
+            url: https://download.docker.com/linux/ubuntu/gpg
+            state: present
+          register: docker_gpg_key
+          until: docker_gpg_key is succeeded
+          retries: 3
+          delay: 5
 
-    - name: Update apt cache
-      apt:
-        update_cache: yes
+        - name: Add Docker apt repository
+          apt_repository:
+            repo: deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_facts['lsb']['codename'] }} stable
+            state: present
+          register: repo_result
+          until: repo_result is succeeded
+          retries: 3
+          delay: 5
 
-    - name: Install Docker Engine
-      apt:
-        name: "{{ docker_pkg }}"
-        state: latest
-      register: docker_install
-      retries: 3
-      delay: 10
-      until: docker_install is succeeded
+        - name: Update apt cache
+          apt:
+            update_cache: yes
 
-    - name: Ensure Docker service is started
-      service:
-        name: docker
-        state: started
-        enabled: yes
+        - name: Install Docker Engine (present)
+          apt:
+            name: "{{ docker_pkg }}"
+            state: present
+          register: docker_install
+          retries: 3
+          delay: 10
+          until: docker_install is succeeded
 
-    - name: Install Docker Module for Python
-      pip:
-        name: docker
-      register: docker_py_mod
-      retries: 3
-      delay: 10
-      until: docker_py_mod is succeeded
+        - name: Ensure Docker service is started
+          service:
+            name: docker
+            state: started
+            enabled: yes
+
+        - name: Install Docker Module for Python
+          pip:
+            name: docker
+          register: docker_py_mod
+          retries: 3
+          delay: 10
+          until: docker_py_mod is succeeded
+
+      when: docker_version.rc != 0
 
     - name: Ensure Docker group exists
       group:
         name: "{{ docker_group }}"
         state: present
-
-    - name: Debug user information before adding to docker group
-      debug:
-        msg: |
-          ansible_user: {{ ansible_user | default('undefined') }}
-          ansible_user_id: {{ ansible_user_id | default('undefined') }}
-          ansible_ssh_user: {{ ansible_ssh_user | default('undefined') }}
-          docker_users: {{ docker_users }}
-          Current effective user: {{ ansible_facts['user_id'] | default('undefined') }}
 
     - name: Add users to docker group
       user:
