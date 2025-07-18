@@ -57,22 +57,25 @@
       when: ansible_architecture == 'x86_64'
       register: cri_dockerd_download
 
-    - name: Extract cri-dockerd binary
+    - name: Extract cri-dockerd binary to /tmp
       unarchive:
         src: /tmp/cri-dockerd.tgz
-        dest: /usr/local/bin/
+        dest: /tmp/
         remote_src: yes
       when: cri_dockerd_download is changed
 
-    - name: Ensure cri-dockerd binary is executable
-      file:
-        path: /usr/local/bin/cri-dockerd
+    - name: Move cri-dockerd binary to /usr/local/bin
+      copy:
+        src: "/tmp/cri-dockerd/cri-dockerd"
+        dest: "/usr/local/bin/cri-dockerd"
+        owner: root
+        group: root
         mode: '0755'
-        state: file
+        remote_src: yes
 
     - name: Download cri-dockerd systemd service files
       get_url:
-        url: "https://raw.githubusercontent.com/Mirantis/cri-dockerd/v0.3.15/packaging/systemd/{{ item }}"
+        url: "https://raw.githubusercontent.com/Mirantis/cri-dockerd/v0.3.18/packaging/systemd/{{ item }}"
         dest: "/etc/systemd/system/{{ item }}"
         mode: '0644'
       with_items:
