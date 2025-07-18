@@ -58,37 +58,37 @@
         group: root
         mode: '0644'
 
-    # <<< cri-dockerd setup: Install requirements, build or install cri-dockerd, and configure service >>>
-    - name: Install golang (for cri-dockerd compilation if needed)
-      apt:
-        name: golang-go
-        state: present
-      when: ansible_architecture == 'x86_64'  # Optional; can adjust architecture filter
-
-    - name: Download cri-dockerd release binary
-      get_url:
-        url: "https://github.com/Mirantis/cri-dockerd/releases/download/v0.3.18/cri-dockerd-0.3.18.amd64.tgz"
-        dest: /tmp/cri-dockerd.tgz
-        mode: '0644'
-      when: ansible_architecture == 'x86_64'
-      register: cri_dockerd_download
-
-    - name: Extract cri-dockerd binary to /tmp
-      unarchive:
-        src: /tmp/cri-dockerd.tgz
-        dest: /tmp/
-        remote_src: yes
-      when: cri_dockerd_download is changed
-
-    - name: Move cri-dockerd binary to /usr/local/bin
-      copy:
-        src: "/tmp/cri-dockerd/cri-dockerd"
-        dest: "/usr/local/bin/cri-dockerd"
-        owner: root
-        group: root
+    # --- cri-dockerd installation via .deb package ---
+    - name: Create the cri-dockerd directory
+      ansible.builtin.file:
+        path: /opt/cri-dockerd
+        state: directory
         mode: '0755'
-        remote_src: yes
 
+    - name: Get OS Distributor's ID
+      ansible.builtin.command:
+        cmd: lsb_release -is
+      register: did_result
+      changed_when: false
+
+    - name: Get OS codename
+      ansible.builtin.command:
+        cmd: lsb_release -cs
+      register: codename_result
+      changed_when: false
+
+    - name: Download cri-dockerd v0.3.18 .deb package
+      ansible.builtin.get_url:
+        url: "https://github.com/Mirantis/cri-dockerd/releases/download/v0.3.18/cri-dockerd_0.3.18.3-0.{{ did_result.stdout | lower }}-{{ codename_result.stdout | lower }}_amd64.deb"
+        dest: "/opt/cri-dockerd/cri-dockerd_0.3.18.3-0.{{ did_result.stdout | lower }}-{{ codename_result.stdout | lower }}_amd64.deb"
+        mode: '0755'
+
+    - name: Install cri-dockerd v0.3.18
+      ansible.builtin.apt:
+        deb: "/opt/cri-dockerd/cri-dockerd_0.3.18.3-0.{{ did_result.stdout | lower }}-{{ codename_result.stdout | lower }}_amd64.deb"
+        state: present
+
+    # --- service and config handling as before ---
     - name: Download cri-dockerd systemd service files
       get_url:
         url: "https://raw.githubusercontent.com/Mirantis/cri-dockerd/v0.3.18/packaging/systemd/{{ item }}"
@@ -102,7 +102,7 @@
       replace:
         path: /etc/systemd/system/cri-docker.service
         regexp: '^ExecStart=.*'
-        replace: 'ExecStart=/usr/local/bin/cri-dockerd --container-runtime-endpoint fd://'
+        replace: 'ExecStart=/usr/bin/cri-dockerd --container-runtime-endpoint fd://'
 
     - name: Reload systemd daemon
       systemd:
