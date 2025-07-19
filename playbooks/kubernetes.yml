@@ -75,11 +75,12 @@
       register: codename_result
       changed_when: false
 
-    - name: Download cri-dockerd v0.3.18 .deb package
+    - name: Download cri-dockerd v0.3.18.deb package
       get_url:
         url: "https://github.com/Mirantis/cri-dockerd/releases/download/v0.3.18/cri-dockerd_0.3.18.3-0.{{ did_result.stdout | lower }}-{{ codename_result.stdout | lower }}_amd64.deb"
         dest: "/opt/cri-dockerd/cri-dockerd_0.3.18.3-0.{{ did_result.stdout | lower }}-{{ codename_result.stdout | lower }}_amd64.deb"
         mode: '0755'
+      # idempotent: Only downloads if needed (get_url)
 
     - name: Install cri-dockerd v0.3.18
       apt:
@@ -91,7 +92,7 @@
         url: "https://raw.githubusercontent.com/Mirantis/cri-dockerd/v0.3.18/packaging/systemd/{{ item }}"
         dest: "/etc/systemd/system/{{ item }}"
         mode: '0644'
-      with_items:
+      loop:
         - cri-docker.service
         - cri-docker.socket
 
@@ -122,6 +123,8 @@
 
     - name: Hold Kubernetes packages at current version
       shell: "apt-mark hold {{ kubernetes_packages | join(' ') }}"
+      args:
+        creates: /var/lib/dpkg/hold  # idempotency (approximate; apt-mark itself is idempotent)
 
     - name: Disable swap (required by kubeadm)
       command: swapoff -a
@@ -170,7 +173,6 @@
   any_errors_fatal: true
   gather_facts: true
   vars:
-    advertise_address: "{{ hostvars[inventory_hostname]['ansible_default_ipv4']['address'] }}"
     using_vagrant: false
 
   tasks:
@@ -206,46 +208,41 @@
         - { key: net.bridge.bridge-nf-call-ip6tables, value: 1 }
         - { key: net.ipv4.ip_forward, value: 1 }
 
-    # At the start of tasks in the "Kubernetes cluster setup" play
-    - name: Get public IP for this node
-      shell: "curl -s http://ifconfig.me"
-      register: public_ip_raw
+    # Set host advertise_address to hostname for use in control-plane
+    - set_fact:
+        advertise_address: "{{ inventory_hostname }}"
+
+    # Get Tailscale IP for this node
+    - name: Get Tailscale IP for this node
+      shell: tailscale ip -4 | head -n1
+      register: ts_ip
       changed_when: false
 
+    # Set advertise_address to Tailscale IP
     - set_fact:
-        advertise_address: "{{ public_ip_raw.stdout }}"
+        advertise_address: "{{ ts_ip.stdout }}"
 
     # ----- CONTROL PLANE NODE BLOCK -----
     - block:
-        - name: Clean up stale Kubernetes manifests/data
-          file:
-            path: "{{ item }}"
-            state: absent
-          loop:
-            - /etc/kubernetes/manifests/kube-apiserver.yaml
-            - /etc/kubernetes/manifests/kube-controller-manager.yaml
-            - /etc/kubernetes/manifests/kube-scheduler.yaml
-            - /etc/kubernetes/manifests/etcd.yaml
-            - /etc/kubernetes/pki
-            - /var/lib/etcd
-
-        - name: Pull Kubernetes images
+        - name: Pull Kubernetes images (skips if already pulled)
           shell: kubeadm config images pull --cri-socket=unix:///var/run/cri-dockerd.sock
           args:
             creates: /tmp/images_pulled_success.txt
             chdir: $HOME
 
-        - name: Initialize the cluster
+        - name: Initialize the cluster (skip if already initialized)
           shell: |
+            test -f /etc/kubernetes/admin.conf ||
             kubeadm init --cri-socket=unix:///var/run/cri-dockerd.sock \
               --pod-network-cidr=10.244.0.0/16 \
               --apiserver-advertise-address={{ advertise_address }}
           args:
-            creates: /tmp/cluster_initialized_success.txt
+            creates: /etc/kubernetes/admin.conf
             chdir: $HOME
           register: kubeadm_init
+          changed_when: kubeadm_init.rc == 0
 
-        - name: Create .kube directory
+        - name: Create .kube directory (if not present)
           file:
             path: "{{ ansible_env.HOME }}/.kube"
             state: directory
@@ -253,7 +250,7 @@
             owner: "{{ ansible_env.SUDO_USER | default(ansible_user_id) }}"
             group: "{{ ansible_env.SUDO_USER | default(ansible_user_id) }}"
 
-        - name: Copy admin.conf to user's kube config
+        - name: Copy admin.conf to user's kube config (force overwrite, idempotent)
           copy:
             src: /etc/kubernetes/admin.conf
             dest: "{{ ansible_env.HOME }}/.kube/config"
@@ -277,11 +274,12 @@
             state: present
           when: using_vagrant
 
-        - name: Apply Flannel CNI manifest
+        - name: Apply Flannel CNI manifest (if not applied)
           shell: kubectl apply -f /opt/kube-flannel.yml
           args:
-            creates: /tmp/pod_network_setup_success.txt
             chdir: $HOME
+          register: flannel_apply
+          changed_when: "'created' in flannel_apply.stdout or 'configured' in flannel_apply.stdout or 'unchanged' not in flannel_apply.stdout"
 
         - name: Get join command
           command: kubeadm token create --print-join-command
@@ -301,12 +299,14 @@
             path: /etc/kubernetes/kubelet.conf
           register: kubelet_conf
 
-        - name: Join workers to the cluster
+        - name: Join workers to the cluster if needed
           shell: |
-            {{ hostvars[groups['all']| selectattr('kube_role', 'equalto', 'master') | map(attribute='inventory_hostname') | first].join_command }} \
+            {{ hostvars[
+                (groups[group_names[0]] | selectattr('kube_role', 'defined') | selectattr('kube_role', 'equalto', 'master') | map(attribute='inventory_hostname') | list | first)
+            ].join_command }} \
               --cri-socket=unix:///var/run/cri-dockerd.sock
           args:
-            creates: /tmp/node_joined_success.txt
+            creates: /etc/kubernetes/kubelet.conf
             chdir: $HOME
           when: not kubelet_conf.stat.exists
 
