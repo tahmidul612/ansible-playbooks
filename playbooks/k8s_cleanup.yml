@@ -1,0 +1,105 @@
+---
+- name: Cleanup ALL Kubernetes and CNI state for a fresh start
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Stop kubelet and remove it from autostart
+      systemd:
+        name: kubelet
+        state: stopped
+        enabled: false
+      ignore_errors: true
+
+    - name: Stop cri-dockerd and remove it from autostart
+      systemd:
+        name: cri-docker
+        state: stopped
+        enabled: false
+      ignore_errors: true
+
+    - name: Stop docker (optional, for network stack)
+      systemd:
+        name: docker
+        state: stopped
+      ignore_errors: true
+
+    - name: Reset kubeadm (if kubeadm installed)
+      command: kubeadm reset -f
+      ignore_errors: true
+
+    - name: Remove all Kubernetes and ETCD state/config
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/kubernetes
+        - /var/lib/etcd
+        - /var/lib/kubelet
+        - /var/lib/cni
+        - /etc/cni
+        - /opt/cni
+        - /var/run/flannel
+        - /etc/default/kubelet
+        - /etc/systemd/system/kubelet.service.d
+        - /root/.kube
+        - "/home/{{ ansible_user | default(ansible_env.SUDO_USER) | default('adminuser') }}/.kube"
+
+    - name: (Optional) Prune iptables kube/net/bridge/cni/flannel rules
+      shell: "iptables-save | grep -v KUBE- | grep -v CNI- | grep -v FLANNEL- | iptables-restore"
+      ignore_errors: true
+
+    - name: Restart docker (optional)
+      systemd:
+        name: docker
+        state: started
+      ignore_errors: true
+
+    - name: Unmask and enable kubelet (optional, for next run)
+      systemd:
+        name: kubelet
+        enabled: true
+        masked: false
+      ignore_errors: true
+
+- name: Uninstall Kubernetes packages and remove relevant repos
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Unhold kube packages if held
+      shell: |
+        apt-mark unhold kubelet kubeadm kubectl || true
+
+    - name: Uninstall Kubernetes packages
+      apt:
+        name:
+          - kubelet
+          - kubeadm
+          - kubectl
+          - kubernetes-cni
+          - cri-tools
+        state: absent
+        purge: yes
+        autoremove: yes
+      ignore_errors: true
+
+    - name: Remove kube-related apt sources
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/kubernetes.list
+        - /etc/apt/sources.list.d/kubernetes*
+      ignore_errors: true
+
+    - name: Remove Kubernetes apt keyring (if present)
+      file:
+        path: /etc/apt/keyrings/kubernetes-archive-keyring.gpg
+        state: absent
+      ignore_errors: true
+
+    - name: Update apt package cache
+      apt:
+        update_cache: yes
+      changed_when: false
