@@ -41,37 +41,6 @@
   ansible.builtin.apt:
     update_cache: true
 
-- name: Debug installed Kubernetes package versions
-  ansible.builtin.shell: "dpkg -l | grep -E 'kubelet|kubeadm|kubectl'"
-  register: k8s_installed_versions
-  changed_when: false
-  failed_when: false
-
-- name: Display installed Kubernetes package versions
-  ansible.builtin.debug:
-    var: k8s_installed_versions.stdout_lines
-
-- name: Unhold Kubernetes packages
-  ansible.builtin.dpkg_selections:
-    name: "{{ item }}"
-    selection: install
-  loop:
-    - kubelet
-    - kubeadm
-    - kubectl
-  when: k8s_master | default(false)
-
-- name: Purge existing Kubernetes packages
-  ansible.builtin.apt:
-    name:
-      - kubelet
-      - kubeadm
-      - kubectl
-    state: absent
-    purge: true
-    autoremove: true
-  ignore_errors: true
-
 - name: Install Kubernetes packages
   ansible.builtin.apt:
     name:
@@ -81,29 +50,10 @@
     state: present
     update_cache: true
 
-- name: Hold Kubernetes packages
-  ansible.builtin.dpkg_selections:
-    name: "{{ item }}"
-    selection: hold
-  loop:
-    - kubelet
-    - kubeadm
-    - kubectl
-
 - name: Check if Kubernetes master config exists
   ansible.builtin.stat:
     path: /etc/kubernetes/admin.conf
   register: k8s_master_config
-
-- name: Debug installed Kubernetes package versions (again)
-  ansible.builtin.shell: "dpkg -l | grep -E 'kubelet|kubeadm|kubectl'"
-  register: k8s_installed_versions_debug
-  changed_when: false
-  failed_when: false
-
-- name: Display installed Kubernetes package versions (again)
-  ansible.builtin.debug:
-    var: k8s_installed_versions_debug.stdout_lines
 
 - name: Initialize Kubernetes master
   ansible.builtin.command: "kubeadm init --pod-network-cidr=192.168.0.0/16 --apiserver-advertise-address={{ internal_ip }} --cri-socket=unix:///var/run/cri-dockerd.sock"
@@ -152,5 +102,5 @@
   register: kubelet_config
 
 - name: Join worker nodes to cluster
-  ansible.builtin.command: "{{ hostvars[groups['k8s_master'][0]]['join_command'] }}"
+  ansible.builtin.command: "{{ hostvars[groups['k8s_master'][0]]['join_command'] }} --cri-socket=unix:///var/run/cri-dockerd.sock"
   when: k8s_worker | default(false) and not kubelet_config.stat.exists
