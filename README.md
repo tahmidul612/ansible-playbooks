@@ -14,6 +14,7 @@ This project provides a set of Ansible playbooks and roles to deploy a productio
 
 ```text
 .
+├── ansible.cfg
 ├── inventory/
 │   ├── group_vars/
 │   │   ├── k8s_master.yml
@@ -35,6 +36,7 @@ This project provides a set of Ansible playbooks and roles to deploy a productio
         └── service.yml
 ```
 
+- **ansible.cfg**: Project-specific Ansible configuration. It sets the default inventory and roles path, so you don't need to specify them on the command line.
 - **inventory/**: Contains the inventory file (`hosts.yml`) and group variables.
 - **playbooks/**: Contains the main playbooks for setting up, resetting, and deploying applications to the cluster.
 - **roles/**: Contains the Ansible roles for each component of the cluster. The `discover_ip` role dynamically finds the Tailscale IP of each node.
@@ -44,9 +46,9 @@ This project provides a set of Ansible playbooks and roles to deploy a productio
 
 1. **Configure Inventory**: Update `inventory/hosts.yml` with the SSH hostnames of your Azure VMs (e.g., `docChain1`, `docChain2`).
 2. **Configure Tailscale**: Update `roles/tailscale/tasks/main.yml` with your Tailscale auth key. For production, it is highly recommended to use Ansible Vault to encrypt this secret.
-3. **Deploy Cluster**: `ansible-playbook -i inventory/hosts.yml playbooks/site.yml`
-4. **Deploy Applications**: `ansible-playbook -i inventory/hosts.yml playbooks/deploy_apps.yml`
-5. **Reset Cluster**: `ansible-playbook -i inventory/hosts.yml playbooks/reset.yml`
+3. **Deploy Cluster**: `ansible-playbook playbooks/site.yml`
+4. **Deploy Applications**: `ansible-playbook playbooks/deploy_apps.yml`
+5. **Reset Cluster**: `ansible-playbook playbooks/reset.yml`
 
 ## How It Works: Dynamic IP Discovery
 
