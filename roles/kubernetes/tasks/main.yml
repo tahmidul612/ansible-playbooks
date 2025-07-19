@@ -1,12 +1,76 @@
 ---
-- name: Add Kubernetes APT repository
-  ansible.builtin.shell:
-    cmd: |
-      curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-      echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/ /' | tee /etc/apt/sources.list.d/kubernetes.list
-    args:
-      creates: /etc/apt/sources.list.d/kubernetes.list
-    changed_when: true
+- name: Check if Kubernetes GPG key exists
+  ansible.builtin.stat:
+    path: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+  register: k8s_gpg_key_file
+
+- name: Download Kubernetes GPG key
+  ansible.builtin.get_url:
+    url: https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/Release.key
+    dest: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+    mode: '0644'
+  when: not k8s_gpg_key_file.stat.exists
+
+- name: Create directory for Kubernetes apt keyring
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Check if Kubernetes GPG key exists
+  ansible.builtin.stat:
+    path: /etc/apt/keyrings/kubernetes-archive-keyring.gpg
+  register: k8s_gpg_key_exists
+
+- name: Download Kubernetes apt repository GPG key
+  ansible.builtin.shell: "curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-archive-keyring.gpg"
+  when: not k8s_gpg_key_exists.stat.exists
+  changed_when: true
+
+- name: Add Kubernetes apt repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/kubernetes.list
+    content: "deb [signed-by=/etc/apt/keyrings/kubernetes-archive-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/ /"
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Update apt cache after GPG key and repository addition
+  ansible.builtin.apt:
+    update_cache: true
+
+- name: Debug installed Kubernetes package versions
+  ansible.builtin.shell: "dpkg -l | grep -E 'kubelet|kubeadm|kubectl'"
+  register: k8s_installed_versions
+  changed_when: false
+  failed_when: false
+
+- name: Display installed Kubernetes package versions
+  ansible.builtin.debug:
+    var: k8s_installed_versions.stdout_lines
+
+- name: Unhold Kubernetes packages
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: install
+  loop:
+    - kubelet
+    - kubeadm
+    - kubectl
+  when: k8s_master | default(false)
+
+- name: Purge existing Kubernetes packages
+  ansible.builtin.apt:
+    name:
+      - kubelet
+      - kubeadm
+      - kubectl
+    state: absent
+    purge: true
+    autoremove: true
+  ignore_errors: true
 
 - name: Install Kubernetes packages
   ansible.builtin.apt:
@@ -26,12 +90,24 @@
     - kubeadm
     - kubectl
 
+- name: Check if Kubernetes master config exists
+  ansible.builtin.stat:
+    path: /etc/kubernetes/admin.conf
+  register: k8s_master_config
+
+- name: Debug installed Kubernetes package versions (again)
+  ansible.builtin.shell: "dpkg -l | grep -E 'kubelet|kubeadm|kubectl'"
+  register: k8s_installed_versions_debug
+  changed_when: false
+  failed_when: false
+
+- name: Display installed Kubernetes package versions (again)
+  ansible.builtin.debug:
+    var: k8s_installed_versions_debug.stdout_lines
+
 - name: Initialize Kubernetes master
-  ansible.builtin.command:
-    cmd: kubeadm init --pod-network-cidr=192.168.0.0/16 --apiserver-advertise-address={{ internal_ip }}
-  args:
-    creates: /etc/kubernetes/admin.conf
-  when: k8s_master | default(false)
+  ansible.builtin.command: "kubeadm init --pod-network-cidr=192.168.0.0/16 --apiserver-advertise-address={{ internal_ip }} --cri-socket=unix:///var/run/cri-dockerd.sock"
+  when: k8s_master | default(false) and not k8s_master_config.stat.exists
   register: kubeadm_init
 
 - name: Create .kube directory
@@ -51,16 +127,17 @@
     mode: '0644'
   when: k8s_master | default(false)
 
+- name: Check if Calico CNI config exists
+  ansible.builtin.stat:
+    path: /etc/cni/net.d/10-calico.conflist
+  register: calico_cni_config
+
 - name: Install Calico CNI
-  ansible.builtin.command:
-    cmd: kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.26.1/manifests/calico.yaml
-  args:
-    creates: /etc/cni/net.d/10-calico.conflist
-  when: k8s_master | default(false)
+  ansible.builtin.command: "kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.26.1/manifests/calico.yaml"
+  when: k8s_master | default(false) and not calico_cni_config.stat.exists
 
 - name: Get join command
-  ansible.builtin.command:
-    cmd: kubeadm token create --print-join-command
+  ansible.builtin.command: "kubeadm token create --print-join-command"
   register: join_command_raw
   when: k8s_master | default(false)
 
@@ -69,9 +146,11 @@
     join_command: "{{ join_command_raw.stdout }}"
   when: k8s_master | default(false)
 
+- name: Check if kubelet config exists
+  ansible.builtin.stat:
+    path: /etc/kubernetes/kubelet.conf
+  register: kubelet_config
+
 - name: Join worker nodes to cluster
-  ansible.builtin.command:
-    cmd: "{{ hostvars[groups['k8s_master'][0]]['join_command'] }}"
-  args:
-    creates: /etc/kubernetes/kubelet.conf
-  when: k8s_worker | default(false)
+  ansible.builtin.command: "{{ hostvars[groups['k8s_master'][0]]['join_command'] }}"
+  when: k8s_worker | default(false) and not kubelet_config.stat.exists
