@@ -1,20 +1,12 @@
 ---
-- name: Download Kubernetes GPG key
-  ansible.builtin.get_url:
-    url: https://pkgs.k8s.io/core:/stable:/v1.29/deb/Release.key
-    dest: /tmp/kubernetes-apt-keyring.asc
-    mode: '0644'
-
-- name: Dearmor Kubernetes GPG key
-  ansible.builtin.command:
-    cmd: gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg /tmp/kubernetes-apt-keyring.asc
-  args:
-    creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-
-- name: Add Kubernetes repository
-  ansible.builtin.apt_repository:
-    repo: deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.29/deb/ /
-    state: present
+- name: Add Kubernetes APT repository
+  ansible.builtin.shell:
+    cmd: |
+      curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+      echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/ /' | tee /etc/apt/sources.list.d/kubernetes.list
+    args:
+      creates: /etc/apt/sources.list.d/kubernetes.list
+    changed_when: true
 
 - name: Install Kubernetes packages
   ansible.builtin.apt:
