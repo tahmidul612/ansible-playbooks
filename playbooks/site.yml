@@ -1,0 +1,25 @@
+---
+- name: Set up Kubernetes Cluster
+  hosts: all
+  become: true
+  roles:
+    - role: common
+      tags: always
+    - role: docker
+      tags: docker
+    - role: tailscale
+      tags: tailscale
+
+- name: Set up Kubernetes Master
+  hosts: k8s_master
+  become: true
+  roles:
+    - role: kubernetes
+      tags: kubernetes
+
+- name: Set up Kubernetes Workers
+  hosts: k8s_workers
+  become: true
+  roles:
+    - role: kubernetes
+      tags: kubernetes

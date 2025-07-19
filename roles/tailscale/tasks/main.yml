@@ -1,0 +1,31 @@
+---
+- name: Add Tailscale GPG key
+  ansible.builtin.get_url:
+    url: https://pkgs.tailscale.com/stable/ubuntu/{{ ansible_distribution_release }}.noarmor.gpg
+    dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+    mode: '0644'
+
+- name: Add Tailscale repository
+  ansible.builtin.apt_repository:
+    repo: deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu {{ ansible_distribution_release }} main
+    state: present
+
+- name: Install Tailscale
+  ansible.builtin.apt:
+    name: tailscale
+    state: present
+    update_cache: true
+
+- name: Start and enable Tailscale
+  ansible.builtin.service:
+    name: tailscaled
+    state: started
+    enabled: true
+
+- name: Connect to Tailscale
+  ansible.builtin.command:
+    cmd: tailscale up --authkey={{ tailscale_auth_key }}
+  args:
+    creates: /var/lib/tailscale/tailscaled.state
+  vars:
+    tailscale_auth_key: ***REMOVED*** # Replace with your Tailscale auth key
