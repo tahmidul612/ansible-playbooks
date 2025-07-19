@@ -5,6 +5,8 @@
   roles:
     - role: common
       tags: always
+    - role: discover_ip
+      tags: always
     - role: docker
       tags: docker
     - role: tailscale

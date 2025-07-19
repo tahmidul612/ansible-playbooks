@@ -1,0 +1,10 @@
+---
+- name: Discover Tailscale IP
+  ansible.builtin.command:
+    cmd: tailscale ip -4
+  register: tailscale_ip_raw
+  changed_when: false
+
+- name: Set internal_ip fact
+  ansible.builtin.set_fact:
+    internal_ip: "{{ tailscale_ip_raw.stdout }}"
