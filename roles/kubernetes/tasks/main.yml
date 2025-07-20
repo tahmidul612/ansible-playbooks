@@ -104,3 +104,13 @@
 - name: Join worker nodes to cluster
   ansible.builtin.command: "{{ hostvars[groups['k8s_master'][0]]['join_command'] }} --cri-socket=unix:///var/run/cri-dockerd.sock"
   when: k8s_worker | default(false) and not kubelet_config.stat.exists
+
+- name: Check kubelet service status and enabled state
+  ansible.builtin.systemd:
+    name: kubelet
+  register: kubelet_service_status
+  ignore_errors: true
+
+- name: Display kubelet service status
+  ansible.builtin.debug:
+    var: kubelet_service_status
