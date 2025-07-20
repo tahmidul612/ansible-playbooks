@@ -1,27 +1,74 @@
 ---
-- name: Set up Kubernetes Cluster
+- name: Deploy Kubernetes Cluster
   hosts: all
   become: true
+  gather_facts: true
+  vars:
+    tailscale_authkey: "{{ lookup('env', 'TAILSCALE_AUTHKEY') | default('***REMOVED***', true) }}"
+  
+  pre_tasks:
+    - name: Ensure facts are gathered
+      ansible.builtin.setup:
+        gather_subset:
+          - all
+      
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
   roles:
     - role: common
-      tags: always
-    - role: discover_ip
-      tags: always
+      tags: [always, common]
+    
     - role: docker
-      tags: docker
+      tags: [docker, container-runtime]
+    
     - role: tailscale
-      tags: tailscale
+      tags: [tailscale, networking]
+      vars:
+        tailscale_authkey: "{{ tailscale_authkey }}"
 
-- name: Set up Kubernetes Master
+- name: Deploy Kubernetes Master
   hosts: k8s_master
   become: true
+  serial: 1
   roles:
     - role: kubernetes
-      tags: kubernetes
+      tags: [kubernetes, k8s-master]
+      vars:
+        internal_ip: "{{ hostvars[inventory_hostname]['internal_ip'] }}"
 
-- name: Set up Kubernetes Workers
+- name: Deploy Kubernetes Workers
   hosts: k8s_workers
   become: true
+  serial: "{{ k8s_worker_batch_size | default(2) }}"
   roles:
     - role: kubernetes
-      tags: kubernetes
+      tags: [kubernetes, k8s-worker]
+      vars:
+        internal_ip: "{{ hostvars[inventory_hostname]['internal_ip'] }}"
+
+- name: Post-deployment validation
+  hosts: k8s_master
+  become: true
+  tasks:
+    - name: Run cluster validation
+      ansible.builtin.include_tasks: ../roles/kubernetes_health_check/tasks/main.yml
+      tags: [validation, never]
+    
+    - name: Display cluster information
+      ansible.builtin.shell: |
+        echo "=== Cluster Nodes ==="
+        kubectl get nodes -o wide
+        echo -e "\n=== System Pods ==="
+        kubectl get pods -n kube-system
+      register: cluster_info
+      become_user: "{{ ansible_user }}"
+      changed_when: false
+      tags: [always]
+    
+    - name: Show cluster status
+      ansible.builtin.debug:
+        var: cluster_info.stdout_lines
+      tags: [always]

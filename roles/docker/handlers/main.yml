@@ -1,5 +1,20 @@
 ---
 - name: Restart Docker
-  ansible.builtin.service:
+  ansible.builtin.systemd:
     name: docker
     state: restarted
+    daemon_reload: true
+  register: docker_restart
+  until: docker_restart.status.ActiveState == "active"
+  retries: 5
+  delay: 10
+
+- name: Restart cri-docker
+  ansible.builtin.systemd:
+    name: cri-docker.service
+    state: restarted
+    daemon_reload: true
+  register: cri_docker_restart
+  until: cri_docker_restart.status.ActiveState == "active"
+  retries: 5
+  delay: 10

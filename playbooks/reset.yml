@@ -1,24 +1,84 @@
 ---
-- name: Reset Kubernetes Cluster
+- name: Complete Reset of Kubernetes Cluster
   hosts: all
   become: true
+  gather_facts: true
+  
+  vars:
+    confirm_reset: false
+    reset_components:
+      kubernetes: true
+      docker: "{{ reset_docker | default(false) }}"
+      tailscale: "{{ reset_tailscale | default(false) }}"
+  
+  pre_tasks:
+    - name: Confirm reset operation
+      ansible.builtin.fail:
+        msg: "Reset operation cancelled. Set confirm_reset=true to proceed."
+      when: not confirm_reset
+
+    - name: Display reset plan
+      ansible.builtin.debug:
+        msg:
+          - "WARNING: This will completely remove the following components:"
+          - "Kubernetes: {{ reset_components.kubernetes }}"
+          - "Docker: {{ reset_components.docker }}"
+          - "Tailscale: {{ reset_components.tailscale }}"
+          - "Host: {{ inventory_hostname }}"
+
   tasks:
-    - name: Reset kubeadm
-      ansible.builtin.command:
-        cmd: kubeadm reset -f
+    - name: Reset Kubernetes
+      ansible.builtin.include_role:
+        name: kubernetes_cleanup
+      when: reset_components.kubernetes
+      tags: [kubernetes]
+
+    - name: Reset Docker
+      ansible.builtin.include_role:
+        name: docker_cleanup
+      when: reset_components.docker
+      tags: [docker]
+
+    - name: Reset Tailscale
+      ansible.builtin.include_role:
+        name: tailscale_cleanup
+      when: reset_components.tailscale
+      tags: [tailscale]
+
+    - name: Clean up residual network interfaces
+      ansible.builtin.shell: |
+        # Remove any leftover CNI interfaces
+        ip link show | grep -E '^[0-9]+: (cni|flannel|cali|tunl|vxlan|weave|docker)' | cut -d: -f2 | xargs -r -I {} ip link delete {} || true
+        # Clean up iptables
+        iptables -F && iptables -t nat -F && iptables -t mangle -F && iptables -X || true
+        # Remove any leftover routes
+        ip route | grep -E '(10\.244\.|192\.168\.)' | awk '{print $1}' | xargs -r -I {} ip route del {} || true
+      failed_when: false
       changed_when: true
 
-    - name: Stop kubelet service
-      ansible.builtin.service:
-        name: kubelet
-        state: stopped
-
-    - name: Remove CNI configuration
+    - name: Final cleanup
       ansible.builtin.file:
-        path: /etc/cni/net.d
+        path: "{{ item }}"
         state: absent
+      loop:
+        - /var/lib/cni
+        - /var/lib/calico
+        - /run/flannel
+        - /run/calico
+      failed_when: false
 
-    - name: Remove Kubernetes config directory
-      ansible.builtin.file:
-        path: "{{ ansible_env.HOME }}/.kube"
-        state: absent
+    - name: Reboot system if requested
+      ansible.builtin.reboot:
+        msg: "Rebooting after cluster reset"
+        reboot_timeout: 600
+      when: reset_reboot | default(false)
+
+- name: Display reset completion
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Show completion message
+      ansible.builtin.debug:
+        msg:
+          - "Kubernetes cluster reset completed successfully!"
+          - "You can now redeploy using: ansible-playbook playbooks/site.yml"

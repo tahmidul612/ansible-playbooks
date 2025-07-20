@@ -1,4 +1,36 @@
 ---
+- name: Run Docker health check
+  ansible.builtin.include_role:
+    name: docker_health_check
+
+- name: Clean up Docker if unhealthy
+  block:
+    - name: Display Docker cleanup message
+      ansible.builtin.debug:
+        msg: "Docker is unhealthy. Performing complete cleanup and reinstallation."
+    
+    - name: Run Docker cleanup
+      ansible.builtin.include_role:
+        name: docker_cleanup
+  when: not docker_healthy
+
+- name: Install Docker dependencies
+  ansible.builtin.apt:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gnupg
+      - lsb-release
+    state: present
+    update_cache: true
+
+- name: Create directory for Docker GPG key
+  ansible.builtin.file:
+    path: /etc/apt/trusted.gpg.d
+    state: directory
+    mode: '0755'
+
 - name: Add Docker GPG key
   ansible.builtin.get_url:
     url: https://download.docker.com/linux/ubuntu/gpg
@@ -16,10 +48,17 @@
     name:
       - docker-ce
       - docker-ce-cli
+      - containerd.io
     state: present
     update_cache: true
 
-- name: Create Docker daemon config
+- name: Create Docker daemon configuration directory
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    mode: '0755'
+
+- name: Configure Docker daemon
   ansible.builtin.copy:
     dest: /etc/docker/daemon.json
     content: |
@@ -31,9 +70,16 @@
         },
         "storage-driver": "overlay2"
       }
+    mode: '0644'
   notify: Restart Docker
 
-- name: Get distribution ID
+- name: Create directory for cri-dockerd
+  ansible.builtin.file:
+    path: /opt/cri-dockerd
+    state: directory
+    mode: '0755'
+
+- name: Get distribution info
   ansible.builtin.command: lsb_release -is
   register: did_result
   changed_when: false
@@ -43,13 +89,13 @@
   register: codename_result
   changed_when: false
 
-- name: Download cri-dockerd v0.3.18 .deb package
+- name: Download cri-dockerd package
   ansible.builtin.get_url:
     url: "https://github.com/Mirantis/cri-dockerd/releases/download/v0.3.18/cri-dockerd_0.3.18.3-0.{{ did_result.stdout | lower }}-{{ codename_result.stdout | lower }}_amd64.deb"
     dest: "/opt/cri-dockerd/cri-dockerd_0.3.18.3-0.{{ did_result.stdout | lower }}-{{ codename_result.stdout | lower }}_amd64.deb"
     mode: '0755'
 
-- name: Install cri-dockerd v0.3.18
+- name: Install cri-dockerd
   ansible.builtin.apt:
     deb: "/opt/cri-dockerd/cri-dockerd_0.3.18.3-0.{{ did_result.stdout | lower }}-{{ codename_result.stdout | lower }}_amd64.deb"
     state: present
@@ -63,22 +109,51 @@
     - cri-docker.service
     - cri-docker.socket
 
-- name: Update cri-dockerd systemd service to point to correct binary location
+- name: Update cri-dockerd service ExecStart
   ansible.builtin.replace:
     path: /etc/systemd/system/cri-docker.service
     regexp: '^ExecStart=.*'
     replace: 'ExecStart=/usr/bin/cri-dockerd --container-runtime-endpoint fd://'
 
-- name: Enable and start cri-docker service
+- name: Reload systemd daemon
   ansible.builtin.systemd:
-    name: cri-docker.service
-    daemon_reload: yes
-    state: started
-    enabled: yes
+    daemon_reload: true
 
-- name: Enable and start cri-docker socket
+- name: Start and enable Docker
   ansible.builtin.systemd:
-    name: cri-docker.socket
-    daemon_reload: yes
+    name: docker
     state: started
-    enabled: yes
+    enabled: true
+
+- name: Start and enable cri-docker services
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop:
+    - cri-docker.service
+    - cri-docker.socket
+
+- name: Wait for Docker to be ready
+  ansible.builtin.wait_for:
+    path: /var/run/docker.sock
+    state: present
+    timeout: 60
+
+- name: Verify Docker installation
+  ansible.builtin.command: docker version
+  register: docker_version
+  changed_when: false
+
+- name: Verify cri-dockerd socket
+  ansible.builtin.stat:
+    path: /var/run/cri-dockerd.sock
+  register: cri_socket_check
+  failed_when: not cri_socket_check.stat.exists
+
+- name: Add user to docker group
+  ansible.builtin.user:
+    name: "{{ ansible_user }}"
+    groups: docker
+    append: true
+  when: ansible_user != 'root'

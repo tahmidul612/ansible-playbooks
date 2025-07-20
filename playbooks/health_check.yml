@@ -1,0 +1,69 @@
+---
+- name: Health Check for Kubernetes Cluster Components
+  hosts: all
+  become: true
+  gather_facts: true
+  
+  tasks:
+    - name: Display host information
+      ansible.builtin.debug:
+        msg: "Checking health on {{ inventory_hostname }}"
+    
+    - name: Run Docker health check
+      ansible.builtin.include_role:
+        name: docker_health_check
+      tags: [docker]
+    
+    - name: Run Tailscale health check
+      ansible.builtin.include_role:
+        name: tailscale_health_check
+      tags: [tailscale]
+    
+    - name: Run Kubernetes health check
+      ansible.builtin.include_role:
+        name: kubernetes_health_check
+      tags: [kubernetes]
+    
+    - name: Generate health report
+      ansible.builtin.set_fact:
+        health_report:
+          hostname: "{{ inventory_hostname }}"
+          docker:
+            healthy: "{{ docker_healthy | default(false) }}"
+            issues: "{{ docker_issues | default([]) }}"
+          tailscale:
+            healthy: "{{ tailscale_healthy | default(false) }}"
+            issues: "{{ tailscale_issues | default([]) }}"
+            ip: "{{ internal_ip | default('N/A') }}"
+          kubernetes:
+            components_healthy: "{{ k8s_components_healthy | default(false) }}"
+            cluster_healthy: "{{ k8s_cluster_healthy | default(false) }}"
+            issues: "{{ k8s_issues | default([]) }}"
+    
+    - name: Display health summary
+      ansible.builtin.debug:
+        var: health_report
+
+- name: Cluster-wide health summary
+  hosts: localhost
+  gather_facts: false
+  
+  tasks:
+    - name: Collect all health reports
+      ansible.builtin.set_fact:
+        cluster_health_summary: "{{ groups['all'] | map('extract', hostvars, 'health_report') | list }}"
+    
+    - name: Check overall cluster health
+      ansible.builtin.set_fact:
+        cluster_healthy: "{{ cluster_health_summary | selectattr('docker.healthy', 'equalto', true) | list | length == groups['all'] | length and 
+                            cluster_health_summary | selectattr('tailscale.healthy', 'equalto', true) | list | length == groups['all'] | length and
+                            cluster_health_summary | selectattr('kubernetes.cluster_healthy', 'equalto', true) | list | length == groups['all'] | length }}"
+    
+    - name: Display cluster health status
+      ansible.builtin.debug:
+        msg:
+          - "Cluster Health Status: {{ 'HEALTHY' if cluster_healthy else 'UNHEALTHY' }}"
+          - "Total Nodes: {{ groups['all'] | length }}"
+          - "Docker Healthy: {{ cluster_health_summary | selectattr('docker.healthy', 'equalto', true) | list | length }}/{{ groups['all'] | length }}"
+          - "Tailscale Healthy: {{ cluster_health_summary | selectattr('tailscale.healthy', 'equalto', true) | list | length }}/{{ groups['all'] | length }}"
+          - "Kubernetes Healthy: {{ cluster_health_summary | selectattr('kubernetes.cluster_healthy', 'equalto', true) | list | length }}/{{ groups['all'] | length }}"

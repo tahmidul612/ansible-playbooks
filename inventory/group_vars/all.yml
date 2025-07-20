@@ -1,0 +1,39 @@
+---
+# Global configuration for Kubernetes cluster deployment
+
+# Kubernetes version
+k8s_version: "1.29"
+
+# Container runtime configuration
+container_runtime: docker
+cri_socket: "unix:///var/run/cri-dockerd.sock"
+
+# Network configuration
+pod_network_cidr: "192.168.0.0/16"
+cni_plugin: calico
+calico_version: "v3.26.1"
+
+# Tailscale configuration
+# Set TAILSCALE_AUTHKEY environment variable or update this value
+tailscale_authkey: "{{ lookup('env', 'TAILSCALE_AUTHKEY') | default('***REMOVED***', true) }}"
+tailscale_accept_routes: true
+
+# Deployment configuration
+k8s_worker_batch_size: 2
+repair_batch_size: 1
+
+# Retry configuration
+default_retries: 3
+default_delay: 10
+
+# Cleanup configuration
+cleanup_on_failure: true
+force_cleanup_on_error: false
+
+# Validation configuration
+run_post_deployment_validation: true
+validation_timeout: 300
+
+# Logging configuration
+ansible_log_path: "{{ playbook_dir }}/../ansible.log"
+log_level: info

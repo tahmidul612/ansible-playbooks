@@ -1,0 +1,103 @@
+---
+- name: Repair Kubernetes Cluster Components
+  hosts: all
+  become: true
+  gather_facts: true
+  serial: 1
+  
+  vars:
+    repair_docker: "{{ force_repair_docker | default(false) }}"
+    repair_tailscale: "{{ force_repair_tailscale | default(false) }}"
+    repair_kubernetes: "{{ force_repair_kubernetes | default(false) }}"
+  
+  tasks:
+    - name: Run health checks
+      block:
+        - name: Check Docker health
+          ansible.builtin.include_role:
+            name: docker_health_check
+          when: not repair_docker
+        
+        - name: Check Tailscale health
+          ansible.builtin.include_role:
+            name: tailscale_health_check
+          when: not repair_tailscale
+        
+        - name: Check Kubernetes health
+          ansible.builtin.include_role:
+            name: kubernetes_health_check
+          when: not repair_kubernetes
+    
+    - name: Determine what needs repair
+      ansible.builtin.set_fact:
+        needs_docker_repair: "{{ repair_docker or not (docker_healthy | default(true)) }}"
+        needs_tailscale_repair: "{{ repair_tailscale or not (tailscale_healthy | default(true)) }}"
+        needs_kubernetes_repair: "{{ repair_kubernetes or not (k8s_cluster_healthy | default(true)) }}"
+    
+    - name: Display repair plan
+      ansible.builtin.debug:
+        msg:
+          - "Host: {{ inventory_hostname }}"
+          - "Docker repair needed: {{ needs_docker_repair }}"
+          - "Tailscale repair needed: {{ needs_tailscale_repair }}"
+          - "Kubernetes repair needed: {{ needs_kubernetes_repair }}"
+
+- name: Repair Docker if needed
+  hosts: all
+  become: true
+  serial: "{{ repair_batch_size | default(1) }}"
+  tasks:
+    - name: Repair Docker
+      ansible.builtin.include_role:
+        name: docker
+      when: hostvars[inventory_hostname]['needs_docker_repair'] | default(false)
+
+- name: Repair Tailscale if needed
+  hosts: all
+  become: true
+  serial: "{{ repair_batch_size | default(1) }}"
+  tasks:
+    - name: Repair Tailscale
+      ansible.builtin.include_role:
+        name: tailscale
+      when: hostvars[inventory_hostname]['needs_tailscale_repair'] | default(false)
+      vars:
+        tailscale_authkey: "{{ lookup('env', 'TAILSCALE_AUTHKEY') | default('***REMOVED***', true) }}"
+
+- name: Repair Kubernetes Master if needed
+  hosts: k8s_master
+  become: true
+  serial: 1
+  tasks:
+    - name: Repair Kubernetes
+      ansible.builtin.include_role:
+        name: kubernetes
+      when: hostvars[inventory_hostname]['needs_kubernetes_repair'] | default(false)
+      vars:
+        internal_ip: "{{ hostvars[inventory_hostname]['internal_ip'] }}"
+
+- name: Repair Kubernetes Workers if needed
+  hosts: k8s_workers
+  become: true
+  serial: "{{ repair_batch_size | default(1) }}"
+  tasks:
+    - name: Wait for master to be ready
+      ansible.builtin.wait_for:
+        port: 6443
+        host: "{{ hostvars[groups['k8s_master'][0]]['internal_ip'] }}"
+        timeout: 300
+      when: hostvars[inventory_hostname]['needs_kubernetes_repair'] | default(false)
+    
+    - name: Repair Kubernetes
+      ansible.builtin.include_role:
+        name: kubernetes
+      when: hostvars[inventory_hostname]['needs_kubernetes_repair'] | default(false)
+      vars:
+        internal_ip: "{{ hostvars[inventory_hostname]['internal_ip'] }}"
+
+- name: Validate repairs
+  hosts: all
+  become: true
+  tasks:
+    - name: Final health check
+      ansible.builtin.include_tasks: health_check.yml

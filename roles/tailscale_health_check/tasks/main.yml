@@ -1,0 +1,89 @@
+---
+- name: Check if Tailscale is installed
+  ansible.builtin.command: which tailscale
+  register: tailscale_installed
+  failed_when: false
+  changed_when: false
+
+- name: Check Tailscale daemon service status
+  ansible.builtin.systemd:
+    name: tailscaled
+  register: tailscaled_service_status
+  failed_when: false
+
+- name: Check Tailscale connection status
+  ansible.builtin.command: tailscale status --json
+  register: tailscale_status
+  failed_when: false
+  changed_when: false
+  when: tailscale_installed.rc == 0
+
+- name: Parse Tailscale status
+  ansible.builtin.set_fact:
+    tailscale_status_data: "{{ tailscale_status.stdout | from_json }}"
+  when: tailscale_installed.rc == 0 and tailscale_status.rc == 0
+
+- name: Check Tailscale IP address
+  ansible.builtin.command: tailscale ip -4
+  register: tailscale_ip
+  failed_when: false
+  changed_when: false
+  when: tailscale_installed.rc == 0
+
+- name: Check if Tailscale state file exists
+  ansible.builtin.stat:
+    path: /var/lib/tailscale/tailscaled.state
+  register: tailscale_state_file
+
+- name: Set Tailscale health status
+  ansible.builtin.set_fact:
+    tailscale_healthy: "{{ 
+      tailscale_installed.rc == 0 and 
+      tailscaled_service_status.status.ActiveState == 'active' and 
+      tailscale_status.rc == 0 and
+      tailscale_ip.rc == 0 and
+      tailscale_state_file.stat.exists and
+      (tailscale_status_data.BackendState | default('') == 'Running' if tailscale_status.rc == 0 else false)
+    }}"
+
+- name: Collect Tailscale health issues
+  ansible.builtin.set_fact:
+    tailscale_issues: []
+
+- name: Add Tailscale installation issue
+  ansible.builtin.set_fact:
+    tailscale_issues: "{{ tailscale_issues + ['Tailscale not installed'] }}"
+  when: tailscale_installed.rc != 0
+
+- name: Add Tailscale daemon service issue
+  ansible.builtin.set_fact:
+    tailscale_issues: "{{ tailscale_issues + ['Tailscale daemon service not active: ' + (tailscaled_service_status.status.ActiveState | default('unknown'))] }}"
+  when: tailscaled_service_status.status.ActiveState | default('unknown') != 'active'
+
+- name: Add Tailscale connection issue
+  ansible.builtin.set_fact:
+    tailscale_issues: "{{ tailscale_issues + ['Tailscale not connected or authenticated'] }}"
+  when: tailscale_installed.rc == 0 and (tailscale_status.rc != 0 or (tailscale_status_data.BackendState | default('') != 'Running'))
+
+- name: Add Tailscale IP issue
+  ansible.builtin.set_fact:
+    tailscale_issues: "{{ tailscale_issues + ['No Tailscale IP address assigned'] }}"
+  when: tailscale_installed.rc == 0 and tailscale_ip.rc != 0
+
+- name: Add Tailscale state file issue
+  ansible.builtin.set_fact:
+    tailscale_issues: "{{ tailscale_issues + ['Tailscale state file missing'] }}"
+  when: not tailscale_state_file.stat.exists
+
+- name: Display Tailscale health status
+  ansible.builtin.debug:
+    msg: 
+      - "Tailscale healthy: {{ tailscale_healthy }}"
+      - "Issues found: {{ tailscale_issues | length }}"
+      - "{{ tailscale_issues }}"
+  when: tailscale_issues | length > 0
+
+- name: Set Tailscale IP for other roles
+  ansible.builtin.set_fact:
+    internal_ip: "{{ tailscale_ip.stdout | trim }}"
+  when: tailscale_healthy and tailscale_ip.rc == 0

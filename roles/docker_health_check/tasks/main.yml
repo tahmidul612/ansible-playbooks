@@ -1,0 +1,109 @@
+---
+- name: Check if Docker is installed
+  ansible.builtin.command: which docker
+  register: docker_installed
+  failed_when: false
+  changed_when: false
+
+- name: Check Docker service status
+  ansible.builtin.systemd:
+    name: docker
+  register: docker_service_status
+  failed_when: false
+
+- name: Check if Docker daemon is responsive
+  ansible.builtin.command: docker version
+  register: docker_version_check
+  failed_when: false
+  changed_when: false
+  when: docker_installed.rc == 0
+
+- name: Check cri-dockerd installation
+  ansible.builtin.command: which cri-dockerd
+  register: cri_dockerd_installed
+  failed_when: false
+  changed_when: false
+
+- name: Check cri-dockerd service status
+  ansible.builtin.systemd:
+    name: cri-docker.service
+  register: cri_docker_service_status
+  failed_when: false
+
+- name: Check cri-dockerd socket status
+  ansible.builtin.systemd:
+    name: cri-docker.socket
+  register: cri_docker_socket_status
+  failed_when: false
+
+- name: Check Docker daemon configuration
+  ansible.builtin.stat:
+    path: /etc/docker/daemon.json
+  register: docker_daemon_config
+
+- name: Validate Docker daemon configuration
+  ansible.builtin.command: docker info --format '{{.CgroupDriver}}'
+  register: docker_cgroup_driver
+  failed_when: false
+  changed_when: false
+  when: docker_installed.rc == 0
+
+- name: Set Docker health status
+  ansible.builtin.set_fact:
+    docker_healthy: "{{ 
+      docker_installed.rc == 0 and 
+      docker_service_status.status.ActiveState == 'active' and 
+      docker_version_check.rc == 0 and
+      cri_dockerd_installed.rc == 0 and
+      cri_docker_service_status.status.ActiveState == 'active' and
+      cri_docker_socket_status.status.ActiveState == 'active' and
+      docker_daemon_config.stat.exists and
+      (docker_cgroup_driver.stdout == 'systemd' if docker_cgroup_driver.rc == 0 else false)
+    }}"
+
+- name: Collect Docker health issues
+  ansible.builtin.set_fact:
+    docker_issues: []
+
+- name: Add Docker installation issue
+  ansible.builtin.set_fact:
+    docker_issues: "{{ docker_issues + ['Docker not installed'] }}"
+  when: docker_installed.rc != 0
+
+- name: Add Docker service issue
+  ansible.builtin.set_fact:
+    docker_issues: "{{ docker_issues + ['Docker service not active: ' + (docker_service_status.status.ActiveState | default('unknown'))] }}"
+  when: docker_service_status.status.ActiveState | default('unknown') != 'active'
+
+- name: Add Docker daemon issue
+  ansible.builtin.set_fact:
+    docker_issues: "{{ docker_issues + ['Docker daemon not responsive'] }}"
+  when: docker_installed.rc == 0 and docker_version_check.rc != 0
+
+- name: Add cri-dockerd installation issue
+  ansible.builtin.set_fact:
+    docker_issues: "{{ docker_issues + ['cri-dockerd not installed'] }}"
+  when: cri_dockerd_installed.rc != 0
+
+- name: Add cri-dockerd service issue
+  ansible.builtin.set_fact:
+    docker_issues: "{{ docker_issues + ['cri-dockerd service not active'] }}"
+  when: cri_docker_service_status.status.ActiveState | default('unknown') != 'active'
+
+- name: Add Docker daemon config issue
+  ansible.builtin.set_fact:
+    docker_issues: "{{ docker_issues + ['Docker daemon configuration missing'] }}"
+  when: not docker_daemon_config.stat.exists
+
+- name: Add cgroup driver issue
+  ansible.builtin.set_fact:
+    docker_issues: "{{ docker_issues + ['Docker cgroup driver is not systemd'] }}"
+  when: docker_installed.rc == 0 and docker_cgroup_driver.rc == 0 and docker_cgroup_driver.stdout != 'systemd'
+
+- name: Display Docker health status
+  ansible.builtin.debug:
+    msg: 
+      - "Docker healthy: {{ docker_healthy }}"
+      - "Issues found: {{ docker_issues | length }}"
+      - "{{ docker_issues }}"
+  when: docker_issues | length > 0

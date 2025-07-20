@@ -1,0 +1,71 @@
+---
+- name: Reset kubeadm if exists
+  ansible.builtin.command: kubeadm reset -f
+  failed_when: false
+  changed_when: true
+
+- name: Stop kubelet service
+  ansible.builtin.systemd:
+    name: kubelet
+    state: stopped
+    enabled: false
+  failed_when: false
+
+- name: Remove Kubernetes packages
+  ansible.builtin.apt:
+    name:
+      - kubeadm
+      - kubectl
+      - kubelet
+      - kubernetes-cni
+    state: absent
+    purge: true
+    autoremove: true
+  failed_when: false
+
+- name: Remove Kubernetes directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/kubernetes
+    - /var/lib/kubelet
+    - /var/lib/etcd
+    - /etc/cni
+    - /opt/cni
+    - "{{ ansible_env.HOME }}/.kube"
+  failed_when: false
+
+- name: Remove Kubernetes GPG keys
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+    - /etc/apt/keyrings/kubernetes-archive-keyring.gpg
+  failed_when: false
+
+- name: Remove Kubernetes repository
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/kubernetes.list
+    state: absent
+  failed_when: false
+
+- name: Clean iptables rules set by Kubernetes
+  ansible.builtin.shell: |
+    iptables -F
+    iptables -t nat -F
+    iptables -t mangle -F
+    iptables -X
+  failed_when: false
+  changed_when: true
+
+- name: Remove CNI bridge interfaces
+  ansible.builtin.shell: |
+    ip link show | grep -E '^[0-9]+: (cni|flannel|cali|tunl|vxlan|weave)' | cut -d: -f2 | xargs -r -I {} ip link delete {}
+  failed_when: false
+  changed_when: true
+
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true

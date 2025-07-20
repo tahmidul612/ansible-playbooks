@@ -1,13 +1,22 @@
 # Ansible Kubernetes Deployment
 
-This project provides a set of Ansible playbooks and roles to deploy a production-ready Kubernetes cluster on Azure VMs.
+This project provides a comprehensive set of Ansible playbooks and roles to deploy a production-ready, self-healing Kubernetes cluster on Azure VMs with Docker as the container runtime and Tailscale for secure networking.
+
+## Features
+
+- **Idempotent Installation**: Automatically detects and repairs unhealthy components
+- **Health Checks**: Built-in health monitoring for Docker, Tailscale, and Kubernetes
+- **Self-Healing**: Automatic cleanup and reinstallation of failed components
+- **Modular Design**: Separate roles for each component with cleanup capabilities
+- **Validation**: Comprehensive validation and smoke testing playbooks
+- **Error Handling**: Robust retry logic and error recovery
 
 ## Prerequisites
 
 - Ansible 2.9+
 - Python 3.6+
 - Azure VMs running Ubuntu 20.04 or 22.04
-- SSH access to the VMs from your control machine (where you run Ansible)
+- SSH access to VMs from control machine
 - Tailscale account and auth key
 
 ## Project Structure
@@ -17,52 +26,210 @@ This project provides a set of Ansible playbooks and roles to deploy a productio
 ├── ansible.cfg
 ├── inventory/
 │   ├── group_vars/
+│   │   ├── all.yml              # Global configuration
 │   │   ├── k8s_master.yml
 │   │   └── k8s_workers.yml
 │   └── hosts.yml
 ├── playbooks/
-│   ├── deploy_apps.yml
-│   ├── reset.yml
-│   └── site.yml
+│   ├── site.yml                 # Main deployment playbook
+│   ├── health_check.yml         # Component health checks
+│   ├── repair.yml               # Repair unhealthy components
+│   ├── reset.yml                # Complete cluster reset
+│   ├── validate.yml             # Cluster validation tests
+│   ├── smoke_test.yml           # Functional smoke tests
+│   └── deploy_apps.yml
 ├── roles/
 │   ├── common/
 │   ├── discover_ip/
 │   ├── docker/
+│   ├── docker_health_check/
+│   ├── docker_cleanup/
 │   ├── kubernetes/
-│   └── tailscale/
+│   ├── kubernetes_health_check/
+│   ├── kubernetes_cleanup/
+│   ├── tailscale/
+│   ├── tailscale_health_check/
+│   └── tailscale_cleanup/
 └── templates/
-    └── my-app/
-        ├── deployment.yml
-        └── service.yml
 ```
 
-- **ansible.cfg**: Project-specific Ansible configuration. It sets the default inventory and roles path, so you don't need to specify them on the command line.
-- **inventory/**: Contains the inventory file (`hosts.yml`) and group variables.
-- **playbooks/**: Contains the main playbooks for setting up, resetting, and deploying applications to the cluster.
-- **roles/**: Contains the Ansible roles for each component of the cluster. The `discover_ip` role dynamically finds the Tailscale IP of each node.
-- **templates/**: Contains Kubernetes manifest templates.
+## Configuration
+
+### 1. Configure Inventory
+
+Update `inventory/hosts.yml` with your VM hostnames:
+
+```yaml
+k8s_master:
+  hosts:
+    docChain1:
+      ansible_host: docChain1
+      ansible_user: adminuser
+k8s_workers:
+  hosts:
+    docChain2:
+      ansible_host: docChain2
+      ansible_user: adminuser
+```
+
+### 2. Configure Tailscale
+
+Set your Tailscale auth key as an environment variable:
+
+```bash
+export TAILSCALE_AUTHKEY="tskey-auth-YOUR-KEY-HERE"
+```
+
+Or update the default in `inventory/group_vars/all.yml`.
+
+### 3. Global Configuration
+
+Review and update `inventory/group_vars/all.yml` for:
+
+- Kubernetes version
+- Network configuration
+- Retry settings
+- Cleanup behavior
 
 ## Usage
 
-1. **Configure Inventory**: Update `inventory/hosts.yml` with the SSH hostnames of your Azure VMs (e.g., `docChain1`, `docChain2`).
-2. **Configure Tailscale**: Update `roles/tailscale/tasks/main.yml` with your Tailscale auth key. For production, it is highly recommended to use Ansible Vault to encrypt this secret.
-3. **Deploy Cluster**: `ansible-playbook playbooks/site.yml`
-4. **Deploy Applications**: `ansible-playbook playbooks/deploy_apps.yml`
-5. **Reset Cluster**: `ansible-playbook playbooks/reset.yml`
+### Deploy Kubernetes Cluster
 
-## How It Works: Dynamic IP Discovery
+```bash
+# Full deployment with all components
+ansible-playbook playbooks/site.yml
 
-This project is designed to work even if your Ansible control machine is not on the same Tailscale network as your cluster nodes.
+# Deploy specific components
+ansible-playbook playbooks/site.yml --tags docker
+ansible-playbook playbooks/site.yml --tags tailscale
+ansible-playbook playbooks/site.yml --tags kubernetes
+```
 
-1. You provide SSH hostnames in the `inventory/hosts.yml` file. Ansible uses these to connect to the nodes.
-2. The `discover_ip` role runs on each node and uses the `tailscale ip -4` command to get its private Tailscale IP address.
-3. This IP is stored in a variable (`internal_ip`).
-4. When the `kubernetes` role runs, it uses this `internal_ip` to configure communication between the Kubernetes master and worker nodes, ensuring the cluster can form correctly.
+### Health Checks
 
-This avoids the need to manually track and update IP addresses in your inventory.
+```bash
+# Check health of all components
+ansible-playbook playbooks/health_check.yml
 
-## Security and Monitoring
+# Check specific component
+ansible-playbook playbooks/health_check.yml --tags docker
+```
 
-- **Secrets Management**: Use Ansible Vault to encrypt sensitive data like the Tailscale auth key.
-- **Monitoring**: Consider deploying Prometheus and Grafana for monitoring the cluster.
-- **Logging**: Use a logging stack like EFK (Elasticsearch, Fluentd, Kibana) to collect and analyze logs.
+### Repair Unhealthy Components
+
+```bash
+# Auto-detect and repair unhealthy components
+ansible-playbook playbooks/repair.yml
+
+# Force repair specific components
+ansible-playbook playbooks/repair.yml -e force_repair_docker=true
+ansible-playbook playbooks/repair.yml -e force_repair_kubernetes=true
+```
+
+### Validation and Testing
+
+```bash
+# Run cluster validation tests
+ansible-playbook playbooks/validate.yml
+
+# Run smoke tests (creates test workloads)
+ansible-playbook playbooks/smoke_test.yml
+
+# Keep test resources for debugging
+ansible-playbook playbooks/smoke_test.yml -e cleanup_smoke_test=false
+```
+
+### Reset Cluster
+
+```bash
+# Reset Kubernetes only (default)
+ansible-playbook playbooks/reset.yml -e confirm_reset=true
+
+# Reset all components
+ansible-playbook playbooks/reset.yml -e confirm_reset=true -e reset_docker=true -e reset_tailscale=true
+
+# Reset with system reboot
+ansible-playbook playbooks/reset.yml -e confirm_reset=true -e reset_reboot=true
+```
+
+## How It Works
+
+### Idempotent Installation
+
+1. **Health Check**: Each role starts by checking component health
+2. **Cleanup**: If unhealthy, performs complete cleanup
+3. **Installation**: Fresh installation of the component
+4. **Verification**: Post-installation health validation
+
+### Dynamic IP Discovery
+
+- Uses `tailscale ip -4` to discover node IPs dynamically
+- No manual IP configuration required
+- Supports nodes across different networks
+
+### Self-Healing Capabilities
+
+- Automatic detection of failed components
+- Complete cleanup before reinstallation
+- Retry logic for transient failures
+- Graceful error handling
+
+## Troubleshooting
+
+### Common Issues
+
+1. **Health Check Failures**
+
+   ```bash
+   ansible-playbook playbooks/health_check.yml -v
+   ```
+
+2. **Component Repair**
+
+   ```bash
+   ansible-playbook playbooks/repair.yml -e repair_batch_size=1 -v
+   ```
+
+3. **Force Cleanup**
+
+   ```bash
+   ansible-playbook playbooks/reset.yml -e confirm_reset=true --tags docker
+   ```
+
+### Debug Mode
+
+```bash
+# Run with increased verbosity
+ansible-playbook playbooks/site.yml -vvv
+
+# Dry run
+ansible-playbook playbooks/site.yml --check
+```
+
+## Security
+
+- Use Ansible Vault for sensitive data:
+
+  ```bash
+  ansible-vault encrypt_string 'your-secret-key' --name 'tailscale_authkey'
+  ```
+
+- Review security groups and firewall rules
+- Keep components updated
+
+## Monitoring
+
+- Deploy Prometheus and Grafana for monitoring
+- Use EFK stack for centralized logging
+- Enable Kubernetes audit logging
+
+## Contributing
+
+1. Test changes in a development environment
+2. Run health checks and validation
+3. Update documentation
+4. Submit pull request
+
+## License
+
+This project is licensed under the MIT License.

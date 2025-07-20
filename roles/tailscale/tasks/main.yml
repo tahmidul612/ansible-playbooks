@@ -1,4 +1,33 @@
 ---
+- name: Run Tailscale health check
+  ansible.builtin.include_role:
+    name: tailscale_health_check
+
+- name: Clean up Tailscale if unhealthy
+  block:
+    - name: Display Tailscale cleanup message
+      ansible.builtin.debug:
+        msg: "Tailscale is unhealthy. Performing complete cleanup and reinstallation."
+    
+    - name: Run Tailscale cleanup
+      ansible.builtin.include_role:
+        name: tailscale_cleanup
+  when: not tailscale_healthy
+
+- name: Install Tailscale dependencies
+  ansible.builtin.apt:
+    name:
+      - curl
+      - gnupg
+    state: present
+    update_cache: true
+
+- name: Create directory for Tailscale GPG key
+  ansible.builtin.file:
+    path: /usr/share/keyrings
+    state: directory
+    mode: '0755'
+
 - name: Add Tailscale GPG key
   ansible.builtin.get_url:
     url: https://pkgs.tailscale.com/stable/ubuntu/{{ ansible_distribution_release }}.noarmor.gpg
@@ -16,16 +45,55 @@
     state: present
     update_cache: true
 
-- name: Start and enable Tailscale
-  ansible.builtin.service:
+- name: Start and enable Tailscale daemon
+  ansible.builtin.systemd:
     name: tailscaled
     state: started
     enabled: true
 
-- name: Connect to Tailscale
+- name: Wait for Tailscale daemon to be ready
+  ansible.builtin.wait_for:
+    path: /var/run/tailscale/tailscaled.sock
+    state: present
+    timeout: 60
+
+- name: Check if already authenticated to Tailscale
+  ansible.builtin.command: tailscale status --json
+  register: tailscale_status_check
+  failed_when: false
+  changed_when: false
+
+- name: Parse Tailscale status
+  ansible.builtin.set_fact:
+    tailscale_authenticated: "{{ (tailscale_status_check.rc == 0) and ((tailscale_status_check.stdout | from_json).BackendState == 'Running') }}"
+  when: tailscale_status_check.rc == 0
+
+- name: Connect to Tailscale if not authenticated
   ansible.builtin.command:
-    cmd: tailscale up --authkey={{ tailscale_auth_key }}
-  args:
-    creates: /var/lib/tailscale/tailscaled.state
+    cmd: tailscale up --authkey={{ tailscale_auth_key }} --accept-routes
+  when: not (tailscale_authenticated | default(false))
   vars:
-    tailscale_auth_key: ***REMOVED*** # Replace with your Tailscale auth key
+    tailscale_auth_key: "{{ tailscale_authkey | default('***REMOVED***') }}"
+
+- name: Wait for Tailscale to connect
+  ansible.builtin.command: tailscale status --json
+  register: tailscale_connect_status
+  until: (tailscale_connect_status.stdout | from_json).BackendState == 'Running'
+  retries: 30
+  delay: 2
+  changed_when: false
+
+- name: Get Tailscale IP address
+  ansible.builtin.command: tailscale ip -4
+  register: tailscale_ip_result
+  changed_when: false
+
+- name: Set internal IP fact
+  ansible.builtin.set_fact:
+    internal_ip: "{{ tailscale_ip_result.stdout | trim }}"
+
+- name: Display Tailscale information
+  ansible.builtin.debug:
+    msg:
+      - "Tailscale IP: {{ internal_ip }}"
+      - "Tailscale status: Connected"

@@ -1,0 +1,96 @@
+---
+- name: Validate Kubernetes Cluster
+  hosts: k8s_master
+  become: true
+  gather_facts: true
+  
+  vars:
+    validation_tests:
+      - name: "API Server Health"
+        command: "kubectl get --raw='/healthz'"
+        expected: "ok"
+      
+      - name: "Node Status"
+        command: "kubectl get nodes -o json | jq -r '.items[].status.conditions[] | select(.type==\"Ready\") | .status' | sort | uniq"
+        expected: "True"
+      
+      - name: "System Pods Running"
+        command: "kubectl get pods -n kube-system -o json | jq -r '.items[].status.phase' | sort | uniq"
+        expected: "Running"
+      
+      - name: "DNS Resolution"
+        command: "kubectl run --rm -it --restart=Never dns-test --image=busybox:latest -- nslookup kubernetes.default"
+        expected: "kubernetes.default.svc.cluster.local"
+    
+  tasks:
+    - name: Wait for cluster to stabilize
+      ansible.builtin.wait_for:
+        timeout: 30
+    
+    - name: Run validation tests
+      ansible.builtin.shell: "{{ item.command }}"
+      register: test_results
+      become_user: "{{ ansible_user }}"
+      loop: "{{ validation_tests }}"
+      changed_when: false
+      failed_when: false
+    
+    - name: Evaluate test results
+      ansible.builtin.set_fact:
+        test_status: "{{ test_status | default([]) + [{'name': item.item.name, 'passed': item.item.expected in item.stdout, 'output': item.stdout | default(''), 'error': item.stderr | default('')}] }}"
+      loop: "{{ test_results.results }}"
+    
+    - name: Display validation results
+      ansible.builtin.debug:
+        msg:
+          - "Test: {{ item.name }}"
+          - "Status: {{ 'PASSED' if item.passed else 'FAILED' }}"
+          - "Output: {{ item.output }}"
+          - "Error: {{ item.error }}"
+      loop: "{{ test_status }}"
+    
+    - name: Check overall validation status
+      ansible.builtin.set_fact:
+        validation_passed: "{{ test_status | selectattr('passed', 'equalto', true) | list | length == test_status | length }}"
+    
+    - name: Generate validation report
+      ansible.builtin.copy:
+        dest: "{{ ansible_env.HOME }}/k8s-validation-report-{{ ansible_date_time.epoch }}.json"
+        content: |
+          {
+            "timestamp": "{{ ansible_date_time.iso8601 }}",
+            "cluster_master": "{{ inventory_hostname }}",
+            "validation_passed": {{ validation_passed | lower }},
+            "tests": {{ test_status | to_nice_json }}
+          }
+    
+    - name: Show validation summary
+      ansible.builtin.debug:
+        msg: "Cluster validation {{ 'PASSED' if validation_passed else 'FAILED' }}"
+      failed_when: not validation_passed and fail_on_validation_error | default(false)
+
+- name: Worker Node Validation
+  hosts: k8s_workers
+  become: true
+  gather_facts: false
+  
+  tasks:
+    - name: Check kubelet status
+      ansible.builtin.systemd:
+        name: kubelet
+      register: kubelet_status
+    
+    - name: Check node registration
+      ansible.builtin.shell: |
+        kubectl get node {{ inventory_hostname }} -o json | jq -r '.status.conditions[] | select(.type=="Ready") | .status'
+      delegate_to: "{{ groups['k8s_master'][0] }}"
+      become_user: "{{ hostvars[groups['k8s_master'][0]]['ansible_user'] }}"
+      register: node_status
+      changed_when: false
+    
+    - name: Display worker status
+      ansible.builtin.debug:
+        msg:
+          - "Worker: {{ inventory_hostname }}"
+          - "Kubelet: {{ kubelet_status.status.ActiveState }}"
+          - "Node Ready: {{ node_status.stdout }}"
