@@ -73,7 +73,7 @@
     cmd: tailscale up --authkey={{ tailscale_auth_key }} --accept-routes
   when: not (tailscale_authenticated | default(false))
   vars:
-    tailscale_auth_key: "{{ tailscale_authkey | default('***REMOVED***') }}"
+    tailscale_auth_key: "{{ tailscale_authkey }}"
 
 - name: Wait for Tailscale to connect
   ansible.builtin.command: tailscale status --json

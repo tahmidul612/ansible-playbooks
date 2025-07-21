@@ -4,7 +4,7 @@
   become: true
   gather_facts: true
   vars:
-    tailscale_authkey: "{{ lookup('env', 'TAILSCALE_AUTHKEY') | default('***REMOVED***', true) }}"
+    tailscale_authkey: "{{ lookup('env', 'TAILSCALE_AUTHKEY') }}"
   
   pre_tasks:
     - name: Ensure facts are gathered

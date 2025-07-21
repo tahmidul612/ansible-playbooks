@@ -62,7 +62,7 @@
         name: tailscale
       when: hostvars[inventory_hostname]['needs_tailscale_repair'] | default(false)
       vars:
-        tailscale_authkey: "{{ lookup('env', 'TAILSCALE_AUTHKEY') | default('***REMOVED***', true) }}"
+        tailscale_authkey: "{{ lookup('env', 'TAILSCALE_AUTHKEY') }}"
 
 - name: Repair Kubernetes Master if needed
   hosts: k8s_master

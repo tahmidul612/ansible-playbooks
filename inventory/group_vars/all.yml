@@ -15,7 +15,7 @@ calico_version: "v3.26.1"
 
 # Tailscale configuration
 # Set TAILSCALE_AUTHKEY environment variable or update this value
-tailscale_authkey: "{{ lookup('env', 'TAILSCALE_AUTHKEY') | default('***REMOVED***', true) }}"
+tailscale_authkey: "{{ lookup('env', 'TAILSCALE_AUTHKEY') }}"
 tailscale_accept_routes: true
 
 # Deployment configuration
