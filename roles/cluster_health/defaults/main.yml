@@ -1,0 +1,76 @@
+---
+# Cluster Health Check Role Defaults
+
+# Component-specific health checks
+check_docker: true
+check_tailscale: true
+check_kubernetes: true
+check_helm: true
+check_ingress_system: false
+
+# Health check timeouts (seconds)
+health_check_timeout: 30
+service_check_timeout: 15
+connectivity_timeout: 10
+
+# Health check retries
+health_check_retries: 3
+health_check_delay: 5
+
+# Kubernetes-specific health check settings
+kubeconfig_path: "{{ ansible_env.HOME }}/.kube/config"
+k8s_system_namespace: kube-system
+required_system_pods:
+  - coredns
+  - kube-proxy
+  - calico-node
+
+# CNI health check settings
+cni_type: calico
+expected_cni_pods_per_node: 1
+
+# Node readiness criteria
+node_ready_timeout: 300
+pod_ready_timeout: 180
+
+# Ingress system health check settings
+required_ingress_namespaces:
+  - ingress-nginx
+  - cert-manager
+required_cert_manager_pods: 3
+required_ingress_pods: 1
+
+# Health reporting
+generate_detailed_report: true
+save_health_report: false
+health_report_path: "/tmp/cluster-health-report.json"
+
+# Service health criteria
+docker_required_services:
+  - docker
+  - cri-docker
+tailscale_required_services:
+  - tailscaled
+kubernetes_required_services:
+  - kubelet
+
+# Network connectivity tests
+test_inter_node_connectivity: false
+ping_timeout: 5
+ping_count: 1
+
+# Helm health check settings
+helm_binary_path: /usr/local/bin/helm
+test_helm_connectivity: true
+check_helm_repos: false
+
+# Health status thresholds
+health_score_threshold: 80  # Percentage of checks that must pass
+critical_components:
+  - docker
+  - tailscale
+  - kubernetes
+
+# Debug and verbose output
+verbose_health_output: false
+debug_failed_checks: true

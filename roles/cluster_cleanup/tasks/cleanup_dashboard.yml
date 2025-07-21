@@ -1,0 +1,33 @@
+---
+- name: Remove Kubernetes Dashboard namespace
+  ansible.builtin.shell: |
+    kubectl delete namespace kubernetes-dashboard --ignore-not-found || true
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  failed_when: false
+
+- name: Remove Dashboard configuration files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ ansible_env.HOME }}/k8s-dashboard-configs"
+    - /root/k8s-dashboard-configs
+
+- name: Remove user Dashboard configuration directories
+  ansible.builtin.find:
+    paths: /home
+    patterns: "k8s-dashboard-configs"
+    file_type: directory
+    recurse: false
+  register: user_dashboard_dirs
+
+- name: Remove user Dashboard directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ user_dashboard_dirs.files }}"
+
+- name: Update cleanup results - Dashboard
+  ansible.builtin.set_fact:
+    cleanup_results: "{{ cleanup_results | combine({'dashboard': {'cleaned': true, 'timestamp': ansible_date_time.iso8601}}) }}"

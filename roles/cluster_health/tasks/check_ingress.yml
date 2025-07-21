@@ -1,0 +1,106 @@
+---
+- name: Check ingress-nginx namespace
+  ansible.builtin.shell: |
+    kubectl get namespace ingress-nginx
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  register: ingress_namespace_check
+  failed_when: false
+  changed_when: false
+
+- name: Check ingress controller pods
+  ansible.builtin.shell: |
+    kubectl get pods -n ingress-nginx -l app.kubernetes.io/component=controller --field-selector=status.phase=Running --no-headers | wc -l
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  register: ingress_controller_running
+  failed_when: false
+  changed_when: false
+  when: ingress_namespace_check.rc == 0
+
+- name: Check ingress controller service
+  ansible.builtin.shell: |
+    kubectl get svc ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.type}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  register: ingress_service_type
+  failed_when: false
+  changed_when: false
+  when: ingress_namespace_check.rc == 0
+
+- name: Check cert-manager namespace
+  ansible.builtin.shell: |
+    kubectl get namespace cert-manager
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  register: cert_manager_namespace_check
+  failed_when: false
+  changed_when: false
+
+- name: Check cert-manager pods
+  ansible.builtin.shell: |
+    kubectl get pods -n cert-manager --field-selector=status.phase=Running --no-headers | wc -l
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  register: cert_manager_running_pods
+  failed_when: false
+  changed_when: false
+  when: cert_manager_namespace_check.rc == 0
+
+- name: Check ClusterIssuers
+  ansible.builtin.shell: |
+    kubectl get clusterissuers --no-headers | wc -l
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  register: cluster_issuers_count
+  failed_when: false
+  changed_when: false
+  when: cert_manager_namespace_check.rc == 0
+
+- name: Check dashboard ingress
+  ansible.builtin.shell: |
+    kubectl get ingress -n kubernetes-dashboard kubernetes-dashboard-ingress
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  register: dashboard_ingress_check
+  failed_when: false
+  changed_when: false
+
+- name: Evaluate Ingress system health
+  ansible.builtin.set_fact:
+    ingress_health_result:
+      ingress_namespace_exists: "{{ ingress_namespace_check.rc == 0 }}"
+      ingress_controller_running: "{{ ingress_controller_running.stdout | int > 0 if ingress_namespace_check.rc == 0 else false }}"
+      ingress_service_accessible: "{{ ingress_service_type.rc == 0 if ingress_namespace_check.rc == 0 else false }}"
+      cert_manager_namespace_exists: "{{ cert_manager_namespace_check.rc == 0 }}"
+      cert_manager_running: "{{ cert_manager_running_pods.stdout | int >= 3 if cert_manager_namespace_check.rc == 0 else false }}"
+      cluster_issuers_configured: "{{ cluster_issuers_count.stdout | int > 0 if cert_manager_namespace_check.rc == 0 else false }}"
+      dashboard_ingress_configured: "{{ dashboard_ingress_check.rc == 0 }}"
+      service_type: "{{ ingress_service_type.stdout | default('unknown') }}"
+
+- name: Determine overall Ingress system health
+  ansible.builtin.set_fact:
+    ingress_overall_healthy: "{{
+      ingress_health_result.ingress_namespace_exists and
+      ingress_health_result.ingress_controller_running and
+      ingress_health_result.ingress_service_accessible and
+      (not (enable_cert_manager | default(true)) or 
+       (ingress_health_result.cert_manager_namespace_exists and 
+        ingress_health_result.cert_manager_running))
+    }}"
+
+- name: Update health results - Ingress System
+  ansible.builtin.set_fact:
+    health_results: "{{ health_results | combine({'ingress': {'healthy': ingress_overall_healthy, 'details': ingress_health_result, 'timestamp': ansible_date_time.iso8601}}) }}"
+
+- name: Report Ingress system health issues
+  ansible.builtin.debug:
+    msg:
+      - "🌐 Ingress System Health Check Results:"
+      - "  Ingress Controller Running: {{ ingress_health_result.ingress_controller_running }}"
+      - "  Service Type: {{ ingress_health_result.service_type }}"
+      - "  cert-manager Running: {{ ingress_health_result.cert_manager_running }}"
+      - "  ClusterIssuers Configured: {{ ingress_health_result.cluster_issuers_configured }}"
+      - "  Dashboard Ingress Configured: {{ ingress_health_result.dashboard_ingress_configured }}"
+      - "  Overall Healthy: {{ ingress_overall_healthy }}"
+  when: not ingress_overall_healthy

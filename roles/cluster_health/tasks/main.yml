@@ -1,0 +1,47 @@
+---
+# Consolidated Health Check Role
+# Replaces: docker_health_check, tailscale_health_check, kubernetes_health_check, helm_health_check
+- name: Initialize health check results
+  ansible.builtin.set_fact:
+    health_results: {}
+
+- name: Check Docker health
+  ansible.builtin.include_tasks: check_docker.yml
+  tags: [health, docker]
+
+- name: Check Tailscale health
+  ansible.builtin.include_tasks: check_tailscale.yml
+  tags: [health, tailscale]
+
+- name: Check Kubernetes health
+  ansible.builtin.include_tasks: check_kubernetes.yml
+  tags: [health, kubernetes]
+  when: k8s_master | default(false) or k8s_worker | default(false)
+
+- name: Check Helm health
+  ansible.builtin.include_tasks: check_helm.yml
+  tags: [health, helm]
+  when: k8s_master | default(false) and check_helm | default(true)
+
+- name: Check Ingress system health
+  ansible.builtin.include_tasks: check_ingress.yml
+  tags: [health, ingress]
+  when: k8s_master | default(false) and check_ingress_system | default(false)
+
+- name: Generate final health report
+  ansible.builtin.set_fact:
+    final_health_report:
+      hostname: "{{ inventory_hostname }}"
+      timestamp: "{{ ansible_date_time.iso8601 }}"
+      overall_healthy: "{{ 
+        (health_results.docker.healthy | default(false)) and 
+        (health_results.tailscale.healthy | default(false)) and 
+        (health_results.kubernetes.healthy | default(true)) and
+        (health_results.helm.healthy | default(true)) and
+        (health_results.ingress.healthy | default(true))
+      }}"
+      components: "{{ health_results }}"
+
+- name: Display health summary
+  ansible.builtin.debug:
+    var: final_health_report

@@ -41,23 +41,23 @@ This project provides a comprehensive set of Ansible playbooks and roles to depl
 │   ├── smoke_test.yml           # Functional smoke tests
 │   └── deploy_apps.yml
 ├── roles/
-│   ├── common/
-│   ├── discover_ip/
-│   ├── docker/
-│   ├── docker_health_check/
-│   ├── docker_cleanup/
-│   ├── kubernetes/
-│   ├── kubernetes_health_check/
-│   ├── kubernetes_cleanup/
-│   ├── helm/
-│   ├── helm_health_check/
-│   ├── helm_cleanup/
-│   ├── k8s_dashboard/
-│   ├── tailscale/
-│   ├── tailscale_health_check/
-│   └── tailscale_cleanup/
+│   ├── common/                  # Common system setup
+│   ├── docker/                  # Docker & cri-dockerd installation
+│   ├── kubernetes/              # Kubernetes cluster setup
+│   ├── helm/                    # Helm package manager
+│   ├── k8s_dashboard/           # Kubernetes Dashboard
+│   ├── tailscale/               # Tailscale VPN networking
+│   ├── cluster_health/          # Consolidated health checks
+│   ├── cluster_cleanup/         # Consolidated cleanup operations
+│   └── ingress_system/          # Nginx Ingress & cert-manager
+├── docs/                        # Documentation
+│   ├── refactored-architecture.md
+│   ├── dashboard-installation.md
+│   └── dashboard-domain-access.md
 └── templates/
 ```
+
+**🎯 Recent Refactoring**: The project has been refactored with consolidated roles for better maintainability. See [Refactored Architecture](docs/refactored-architecture.md) for details.
 
 ## Configuration
 
@@ -256,6 +256,10 @@ ansible-playbook playbooks/site.yml --check
 ## Documentation
 
 This project includes comprehensive documentation in the `docs/` directory:
+
+### Architecture Documentation
+
+- [Refactored Architecture](docs/refactored-architecture.md) - **NEW**: Detailed guide to the consolidated roles and improved structure
 
 ### Core Documentation
 

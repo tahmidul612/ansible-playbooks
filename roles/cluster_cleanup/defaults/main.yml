@@ -1,0 +1,122 @@
+---
+# Cluster Cleanup Role Defaults
+
+# Component cleanup flags
+cleanup_docker: true
+cleanup_tailscale: false
+cleanup_kubernetes: true
+cleanup_helm: true
+cleanup_dashboard: true
+cleanup_ingress_system: true
+
+# Cleanup safety settings
+confirm_cleanup: false
+skip_confirmation: false
+force_cleanup: false
+
+# Kubernetes cleanup settings
+kubeadm_reset_force: true
+kubeadm_cri_socket: "unix:///var/run/cri-dockerd.sock"
+cleanup_etcd_data: true
+cleanup_kubelet_data: true
+cleanup_cni_config: true
+cleanup_user_kubeconfigs: true
+
+# Docker cleanup settings
+remove_docker_containers: true
+remove_docker_images: true
+remove_docker_volumes: true
+remove_docker_networks: true
+cleanup_docker_config: true
+preserve_docker_data: false
+
+# Tailscale cleanup settings
+tailscale_logout_before_cleanup: true
+remove_tailscale_state: true
+remove_tailscale_config: true
+
+# Package removal settings
+remove_packages: true
+cleanup_repositories: true
+remove_gpg_keys: true
+
+# Network cleanup settings
+cleanup_iptables_rules: true
+cleanup_virtual_interfaces: true
+cleanup_network_routes: true
+preserve_host_networking: true
+
+# Directory cleanup paths
+kubernetes_directories:
+  - /etc/kubernetes
+  - /var/lib/kubelet
+  - /var/lib/etcd
+  - /etc/cni/net.d
+  - /opt/cni/bin
+  - /etc/systemd/system/kubelet.service.d
+  - /tmp/kubeadm-config.yaml
+
+docker_directories:
+  - /etc/docker
+  - /var/lib/docker
+  - /var/lib/containerd
+
+tailscale_directories:
+  - /var/lib/tailscale
+  - /etc/tailscale
+
+user_config_directories:
+  - .kube
+  - .helm
+  - .config/helm
+  - k8s-dashboard-configs
+  - k8s-ingress-configs
+
+# Service management
+stop_services_before_cleanup: true
+disable_services_after_cleanup: true
+reload_systemd_after_cleanup: true
+
+# Cleanup verification
+verify_cleanup: true
+cleanup_verification_timeout: 30
+
+# Error handling
+continue_on_errors: true
+ignore_missing_packages: true
+ignore_missing_services: true
+ignore_missing_directories: true
+
+# Repository cleanup settings
+docker_repo_files:
+  RedHat: /etc/yum.repos.d/docker-ce.repo
+  Debian: /etc/apt/sources.list.d/docker.list
+
+kubernetes_repo_files:
+  RedHat: /etc/yum.repos.d/kubernetes.repo
+  Debian: 
+    - /etc/apt/sources.list.d/kubernetes.list
+    - /etc/apt/trusted.gpg.d/kubernetes-apt-keyring.gpg
+
+tailscale_repo_files:
+  RedHat: /etc/yum.repos.d/tailscale.repo
+  Debian:
+    - /etc/apt/sources.list.d/tailscale.list
+    - /usr/share/keyrings/tailscale-archive-keyring.gpg
+
+# Cleanup reporting
+generate_cleanup_report: true
+cleanup_report_path: "/tmp/cluster-cleanup-report.json"
+show_cleanup_summary: true
+
+# Post-cleanup actions
+reboot_after_cleanup: false
+reboot_timeout: 600
+restart_networking: false
+
+# Backup settings (for safety)
+backup_configs_before_cleanup: false
+backup_path: "/tmp/k8s-backup-{{ ansible_date_time.epoch }}"
+configs_to_backup:
+  - /etc/kubernetes/admin.conf
+  - /etc/docker/daemon.json

@@ -39,23 +39,16 @@
       when: reset_components.kubernetes and held_check.stdout != "No held packages"
 
   tasks:
-    - name: Reset Kubernetes
+    - name: Run consolidated cluster cleanup
       ansible.builtin.include_role:
-        name: kubernetes_cleanup
-      when: reset_components.kubernetes
-      tags: [kubernetes]
-
-    - name: Reset Docker
-      ansible.builtin.include_role:
-        name: docker_cleanup
-      when: reset_components.docker
-      tags: [docker]
-
-    - name: Reset Tailscale
-      ansible.builtin.include_role:
-        name: tailscale_cleanup
-      when: reset_components.tailscale
-      tags: [tailscale]
+        name: cluster_cleanup
+      vars:
+        cleanup_kubernetes: "{{ reset_components.kubernetes }}"
+        cleanup_docker: "{{ reset_components.docker }}"
+        cleanup_tailscale: "{{ reset_components.tailscale }}"
+        cleanup_helm: "{{ reset_components.kubernetes and k8s_master | default(false) }}"
+        cleanup_dashboard: "{{ reset_components.kubernetes and k8s_master | default(false) }}"
+        cleanup_ingress_system: "{{ reset_components.kubernetes and k8s_master | default(false) }}"
 
     - name: Clean up residual network interfaces
       ansible.builtin.shell: |

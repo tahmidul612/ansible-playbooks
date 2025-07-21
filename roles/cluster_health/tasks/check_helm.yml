@@ -1,0 +1,80 @@
+---
+- name: Check if Helm is installed
+  ansible.builtin.shell: |
+    which helm
+  register: helm_binary_check
+  failed_when: false
+  changed_when: false
+
+- name: Get Helm version
+  ansible.builtin.shell: |
+    helm version --short
+  register: helm_version
+  failed_when: false
+  changed_when: false
+  when: helm_binary_check.rc == 0
+
+- name: Check Helm repositories
+  ansible.builtin.shell: |
+    helm repo list
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  register: helm_repos
+  failed_when: false
+  changed_when: false
+  when: helm_binary_check.rc == 0
+
+- name: Check Helm releases
+  ansible.builtin.shell: |
+    helm list --all-namespaces
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  register: helm_releases
+  failed_when: false
+  changed_when: false
+  when: helm_binary_check.rc == 0
+
+- name: Test Helm cluster connectivity
+  ansible.builtin.shell: |
+    helm list --all-namespaces --short
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  register: helm_cluster_test
+  failed_when: false
+  changed_when: false
+  when: helm_binary_check.rc == 0
+
+- name: Evaluate Helm health
+  ansible.builtin.set_fact:
+    helm_health_result:
+      binary_installed: "{{ helm_binary_check.rc == 0 }}"
+      version_readable: "{{ helm_version.rc == 0 if helm_binary_check.rc == 0 else false }}"
+      cluster_connectivity: "{{ helm_cluster_test.rc == 0 if helm_binary_check.rc == 0 else false }}"
+      repositories_accessible: "{{ helm_repos.rc == 0 if helm_binary_check.rc == 0 else false }}"
+      version: "{{ helm_version.stdout | default('not installed') }}"
+      repo_count: "{{ helm_repos.stdout_lines | length if helm_binary_check.rc == 0 and helm_repos.rc == 0 else 0 }}"
+      release_count: "{{ helm_releases.stdout_lines | length - 1 if helm_binary_check.rc == 0 and helm_releases.rc == 0 else 0 }}"
+
+- name: Determine overall Helm health
+  ansible.builtin.set_fact:
+    helm_overall_healthy: "{{
+      helm_health_result.binary_installed and
+      helm_health_result.version_readable and
+      helm_health_result.cluster_connectivity
+    }}"
+
+- name: Update health results - Helm
+  ansible.builtin.set_fact:
+    health_results: "{{ health_results | combine({'helm': {'healthy': helm_overall_healthy, 'details': helm_health_result, 'timestamp': ansible_date_time.iso8601}}) }}"
+
+- name: Report Helm health issues
+  ansible.builtin.debug:
+    msg:
+      - "⚓ Helm Health Check Results:"
+      - "  Binary Installed: {{ helm_health_result.binary_installed }}"
+      - "  Version Readable: {{ helm_health_result.version_readable }}"
+      - "  Cluster Connectivity: {{ helm_health_result.cluster_connectivity }}"
+      - "  Repositories Accessible: {{ helm_health_result.repositories_accessible }}"
+      - "  Version: {{ helm_health_result.version }}"
+      - "  Overall Healthy: {{ helm_overall_healthy }}"
+  when: not helm_overall_healthy

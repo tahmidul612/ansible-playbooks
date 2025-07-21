@@ -1,0 +1,104 @@
+---
+- name: Check kubelet service status
+  ansible.builtin.systemd:
+    name: kubelet
+  register: kubelet_service_status
+  failed_when: false
+
+- name: Set kubeconfig path
+  ansible.builtin.set_fact:
+    kubeconfig_path: "{{ ansible_env.HOME }}/.kube/config"
+
+- name: Check if kubeconfig exists
+  ansible.builtin.stat:
+    path: "{{ kubeconfig_path }}"
+  register: kubeconfig_stat
+
+- name: Check cluster connectivity (master node)
+  ansible.builtin.shell: |
+    kubectl get nodes --no-headers
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: kubectl_nodes
+  failed_when: false
+  changed_when: false
+  when: k8s_master | default(false)
+
+- name: Check kubelet node status
+  ansible.builtin.shell: |
+    kubectl get node {{ inventory_hostname }} -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: node_ready_status
+  failed_when: false
+  changed_when: false
+  when: kubeconfig_stat.stat.exists
+
+- name: Check system pods (master node)
+  ansible.builtin.shell: |
+    kubectl get pods -n kube-system --field-selector=status.phase!=Running --no-headers | wc -l
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: unhealthy_system_pods
+  failed_when: false
+  changed_when: false
+  when: k8s_master | default(false)
+
+- name: Check CNI pod status
+  ansible.builtin.shell: |
+    kubectl get pods -n kube-system -l k8s-app=calico-node --field-selector=status.phase=Running --no-headers | wc -l
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: calico_running_pods
+  failed_when: false
+  changed_when: false
+  when: k8s_master | default(false)
+
+- name: Check cluster version
+  ansible.builtin.shell: |
+    kubectl version --client --output=json
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: kubectl_version
+  failed_when: false
+  changed_when: false
+  when: kubeconfig_stat.stat.exists
+
+- name: Evaluate Kubernetes health
+  ansible.builtin.set_fact:
+    kubernetes_health_result:
+      kubelet_active: "{{ kubelet_service_status.status.ActiveState == 'active' }}"
+      kubelet_enabled: "{{ kubelet_service_status.status.UnitFileState == 'enabled' }}"
+      kubeconfig_exists: "{{ kubeconfig_stat.stat.exists }}"
+      cluster_accessible: "{{ kubectl_nodes.rc == 0 if k8s_master | default(false) else true }}"
+      node_ready: "{{ node_ready_status.stdout == 'True' if kubeconfig_stat.stat.exists else false }}"
+      system_pods_healthy: "{{ unhealthy_system_pods.stdout | int == 0 if k8s_master | default(false) else true }}"
+      cni_pods_running: "{{ calico_running_pods.stdout | int > 0 if k8s_master | default(false) else true }}"
+      node_count: "{{ kubectl_nodes.stdout_lines | length if k8s_master | default(false) and kubectl_nodes.rc == 0 else 'N/A' }}"
+
+- name: Determine overall Kubernetes health
+  ansible.builtin.set_fact:
+    kubernetes_overall_healthy: "{{
+      kubernetes_health_result.kubelet_active and
+      kubernetes_health_result.kubeconfig_exists and
+      kubernetes_health_result.cluster_accessible and
+      kubernetes_health_result.node_ready and
+      kubernetes_health_result.system_pods_healthy
+    }}"
+
+- name: Update health results - Kubernetes
+  ansible.builtin.set_fact:
+    health_results: "{{ health_results | combine({'kubernetes': {'healthy': kubernetes_overall_healthy, 'details': kubernetes_health_result, 'timestamp': ansible_date_time.iso8601}}) }}"
+
+- name: Report Kubernetes health issues
+  ansible.builtin.debug:
+    msg:
+      - "☸️  Kubernetes Health Check Results:"
+      - "  Kubelet Active: {{ kubernetes_health_result.kubelet_active }}"
+      - "  Kubeconfig Exists: {{ kubernetes_health_result.kubeconfig_exists }}"
+      - "  Cluster Accessible: {{ kubernetes_health_result.cluster_accessible }}"
+      - "  Node Ready: {{ kubernetes_health_result.node_ready }}"
+      - "  System Pods Healthy: {{ kubernetes_health_result.system_pods_healthy }}"
+      - "  CNI Pods Running: {{ kubernetes_health_result.cni_pods_running }}"
+      - "  Overall Healthy: {{ kubernetes_overall_healthy }}"
+  when: not kubernetes_overall_healthy

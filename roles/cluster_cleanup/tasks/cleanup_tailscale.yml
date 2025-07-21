@@ -1,0 +1,48 @@
+---
+- name: Stop and disable tailscale service
+  ansible.builtin.systemd:
+    name: tailscaled
+    state: stopped
+    enabled: false
+  failed_when: false
+
+- name: Logout from Tailscale
+  ansible.builtin.shell: |
+    tailscale logout || true
+  failed_when: false
+
+- name: Remove Tailscale package
+  ansible.builtin.package:
+    name: tailscale
+    state: absent
+  failed_when: false
+
+- name: Remove Tailscale repository (RedHat/CentOS)
+  ansible.builtin.file:
+    path: /etc/yum.repos.d/tailscale.repo
+    state: absent
+  when: ansible_os_family == "RedHat"
+
+- name: Remove Tailscale repository (Ubuntu/Debian)
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/tailscale.list
+    state: absent
+  when: ansible_os_family == "Debian"
+
+- name: Remove Tailscale GPG key (Ubuntu/Debian)
+  ansible.builtin.file:
+    path: /usr/share/keyrings/tailscale-archive-keyring.gpg
+    state: absent
+  when: ansible_os_family == "Debian"
+
+- name: Remove Tailscale configuration and state
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/lib/tailscale
+    - /etc/tailscale
+
+- name: Update cleanup results - Tailscale
+  ansible.builtin.set_fact:
+    cleanup_results: "{{ cleanup_results | combine({'tailscale': {'cleaned': true, 'timestamp': ansible_date_time.iso8601}}) }}"

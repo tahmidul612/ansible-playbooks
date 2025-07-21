@@ -1,0 +1,93 @@
+---
+- name: Reset Kubernetes cluster (if initialized)
+  ansible.builtin.shell: |
+    kubeadm reset --force --cri-socket=unix:///var/run/cri-dockerd.sock || true
+  failed_when: false
+
+- name: Stop and disable kubelet service
+  ansible.builtin.systemd:
+    name: kubelet
+    state: stopped
+    enabled: false
+  failed_when: false
+
+- name: Remove Kubernetes packages
+  ansible.builtin.package:
+    name:
+      - kubeadm
+      - kubelet
+      - kubectl
+    state: absent
+  failed_when: false
+
+- name: Remove Kubernetes repository (RedHat/CentOS)
+  ansible.builtin.file:
+    path: /etc/yum.repos.d/kubernetes.repo
+    state: absent
+  when: ansible_os_family == "RedHat"
+
+- name: Remove Kubernetes repository (Ubuntu/Debian)
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/kubernetes.list
+    state: absent
+  when: ansible_os_family == "Debian"
+
+- name: Remove Kubernetes GPG key (Ubuntu/Debian)
+  ansible.builtin.file:
+    path: /etc/apt/trusted.gpg.d/kubernetes-apt-keyring.gpg
+    state: absent
+  when: ansible_os_family == "Debian"
+
+- name: Remove Kubernetes configuration directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/kubernetes
+    - /var/lib/kubelet
+    - /var/lib/etcd
+    - /etc/cni/net.d
+    - /opt/cni/bin
+    - "{{ ansible_env.HOME }}/.kube"
+    - /root/.kube
+    - /tmp/kubeadm-config.yaml
+
+- name: Remove CNI configuration
+  ansible.builtin.file:
+    path: /etc/systemd/system/kubelet.service.d
+    state: absent
+
+- name: Remove kubeconfig from user directories
+  ansible.builtin.find:
+    paths: /home
+    patterns: ".kube"
+    file_type: directory
+    recurse: false
+  register: user_kube_dirs
+
+- name: Remove user kubeconfig directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ user_kube_dirs.files }}"
+
+- name: Clean iptables rules (Kubernetes networking)
+  ansible.builtin.shell: |
+    iptables -F && iptables -t nat -F && iptables -t mangle -F && iptables -X || true
+    ip6tables -F && ip6tables -t nat -F && ip6tables -t mangle -F && ip6tables -X || true
+  failed_when: false
+
+- name: Remove virtual interfaces created by Kubernetes
+  ansible.builtin.shell: |
+    for iface in $(ip link show | grep -E 'cni|flannel|weave|calico' | awk -F: '{print $2}' | sed 's/ //g'); do
+      ip link delete $iface || true
+    done
+  failed_when: false
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Update cleanup results - Kubernetes
+  ansible.builtin.set_fact:
+    cleanup_results: "{{ cleanup_results | combine({'kubernetes': {'cleaned': true, 'timestamp': ansible_date_time.iso8601}}) }}"

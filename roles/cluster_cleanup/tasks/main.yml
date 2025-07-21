@@ -1,0 +1,46 @@
+---
+# Consolidated Cleanup Role
+# Replaces: docker_cleanup, tailscale_cleanup, kubernetes_cleanup, helm_cleanup
+- name: Initialize cleanup results
+  ansible.builtin.set_fact:
+    cleanup_results: {}
+
+- name: Clean up Ingress system
+  ansible.builtin.include_tasks: cleanup_ingress.yml
+  tags: [cleanup, ingress]
+  when: k8s_master | default(false) and cleanup_ingress_system | default(false)
+
+- name: Clean up Kubernetes Dashboard
+  ansible.builtin.include_tasks: cleanup_dashboard.yml
+  tags: [cleanup, dashboard]
+  when: k8s_master | default(false) and cleanup_dashboard | default(false)
+
+- name: Clean up Helm
+  ansible.builtin.include_tasks: cleanup_helm.yml
+  tags: [cleanup, helm]
+  when: k8s_master | default(false) and cleanup_helm | default(true)
+
+- name: Clean up Kubernetes
+  ansible.builtin.include_tasks: cleanup_kubernetes.yml
+  tags: [cleanup, kubernetes]
+  when: k8s_master | default(false) or k8s_worker | default(false)
+
+- name: Clean up Docker
+  ansible.builtin.include_tasks: cleanup_docker.yml
+  tags: [cleanup, docker]
+
+- name: Clean up Tailscale
+  ansible.builtin.include_tasks: cleanup_tailscale.yml
+  tags: [cleanup, tailscale]
+
+- name: Generate final cleanup report
+  ansible.builtin.set_fact:
+    final_cleanup_report:
+      hostname: "{{ inventory_hostname }}"
+      timestamp: "{{ ansible_date_time.iso8601 }}"
+      components_cleaned: "{{ cleanup_results }}"
+      cleanup_complete: true
+
+- name: Display cleanup summary
+  ansible.builtin.debug:
+    var: final_cleanup_report

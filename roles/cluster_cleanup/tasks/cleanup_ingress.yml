@@ -1,0 +1,55 @@
+---
+- name: Remove ingress-nginx namespace
+  ansible.builtin.shell: |
+    kubectl delete namespace ingress-nginx --ignore-not-found || true
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  failed_when: false
+
+- name: Remove cert-manager namespace
+  ansible.builtin.shell: |
+    kubectl delete namespace cert-manager --ignore-not-found || true
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  failed_when: false
+
+- name: Remove cert-manager CRDs
+  ansible.builtin.shell: |
+    kubectl delete crd certificaterequests.cert-manager.io certificates.cert-manager.io challenges.acme.cert-manager.io clusterissuers.cert-manager.io issuers.cert-manager.io orders.acme.cert-manager.io --ignore-not-found || true
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  failed_when: false
+
+- name: Remove webhook configurations
+  ansible.builtin.shell: |
+    kubectl delete validatingwebhookconfiguration cert-manager-webhook --ignore-not-found || true
+    kubectl delete mutatingwebhookconfiguration cert-manager-webhook --ignore-not-found || true
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  failed_when: false
+
+- name: Remove ingress configuration files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ ansible_env.HOME }}/k8s-ingress-configs"
+    - /root/k8s-ingress-configs
+
+- name: Remove user ingress configuration directories
+  ansible.builtin.find:
+    paths: /home
+    patterns: "k8s-ingress-configs"
+    file_type: directory
+    recurse: false
+  register: user_ingress_dirs
+
+- name: Remove user ingress directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ user_ingress_dirs.files }}"
+
+- name: Update cleanup results - Ingress System
+  ansible.builtin.set_fact:
+    cleanup_results: "{{ cleanup_results | combine({'ingress_system': {'cleaned': true, 'timestamp': ansible_date_time.iso8601}}) }}"

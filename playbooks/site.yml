@@ -70,7 +70,11 @@
       tags: [always]
     
     - name: Run cluster validation
-      ansible.builtin.include_tasks: ../roles/kubernetes_health_check/tasks/main.yml
+      ansible.builtin.include_role:
+        name: cluster_health
+      vars:
+        check_helm: true
+        check_ingress_system: false
       tags: [validation, never]
     
     - name: Display cluster information

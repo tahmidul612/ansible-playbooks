@@ -1,0 +1,52 @@
+---
+- name: List all Helm releases
+  ansible.builtin.shell: |
+    helm list --all-namespaces -q || true
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  register: helm_releases
+  failed_when: false
+  changed_when: false
+
+- name: Uninstall all Helm releases
+  ansible.builtin.shell: |
+    helm uninstall {{ item }} --namespace {{ helm_namespace | default('default') }} || true
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  loop: "{{ helm_releases.stdout_lines | default([]) }}"
+  when: helm_releases.stdout_lines is defined and helm_releases.stdout_lines | length > 0
+  failed_when: false
+
+- name: Remove Helm binary
+  ansible.builtin.file:
+    path: /usr/local/bin/helm
+    state: absent
+
+- name: Remove Helm configuration directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ ansible_env.HOME }}/.helm"
+    - "{{ ansible_env.HOME }}/.config/helm"
+    - /root/.helm
+    - /root/.config/helm
+
+- name: Remove user Helm configurations
+  ansible.builtin.find:
+    paths: /home
+    patterns: ".helm,.config"
+    file_type: directory
+    recurse: false
+  register: user_helm_dirs
+
+- name: Remove user Helm directories
+  ansible.builtin.file:
+    path: "{{ item.path }}/helm"
+    state: absent
+  loop: "{{ user_helm_dirs.files }}"
+  when: user_helm_dirs.files is defined
+
+- name: Update cleanup results - Helm
+  ansible.builtin.set_fact:
+    cleanup_results: "{{ cleanup_results | combine({'helm': {'cleaned': true, 'timestamp': ansible_date_time.iso8601}}) }}"

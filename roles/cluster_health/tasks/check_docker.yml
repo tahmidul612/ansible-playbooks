@@ -1,0 +1,67 @@
+---
+- name: Check Docker service status
+  ansible.builtin.systemd:
+    name: docker
+  register: docker_service_status
+  failed_when: false
+
+- name: Check cri-dockerd service status
+  ansible.builtin.systemd:
+    name: cri-docker
+  register: cri_docker_service_status
+  failed_when: false
+
+- name: Test Docker daemon connectivity
+  ansible.builtin.shell: |
+    docker info | grep -i 'cgroup driver' | awk '{print $3}'
+  register: docker_cgroup_driver
+  failed_when: false
+  changed_when: false
+
+- name: Check Docker containers
+  ansible.builtin.shell: |
+    docker ps -a --format "table {{.Names}}\t{{.Status}}"
+  register: docker_containers
+  failed_when: false
+  changed_when: false
+
+- name: Check CRI socket
+  ansible.builtin.stat:
+    path: /var/run/cri-dockerd.sock
+  register: cri_socket_stat
+
+- name: Evaluate Docker health
+  ansible.builtin.set_fact:
+    docker_health_result:
+      service_active: "{{ docker_service_status.status.ActiveState == 'active' }}"
+      service_enabled: "{{ docker_service_status.status.UnitFileState == 'enabled' }}"
+      cri_service_active: "{{ cri_docker_service_status.status.ActiveState == 'active' }}"
+      cri_service_enabled: "{{ cri_docker_service_status.status.UnitFileState == 'enabled' }}"
+      daemon_responsive: "{{ docker_cgroup_driver.rc == 0 }}"
+      cgroup_driver: "{{ docker_cgroup_driver.stdout | default('unknown') }}"
+      cri_socket_exists: "{{ cri_socket_stat.stat.exists | default(false) }}"
+      container_count: "{{ docker_containers.stdout_lines | length - 1 if docker_containers.rc == 0 else 0 }}"
+
+- name: Determine overall Docker health
+  ansible.builtin.set_fact:
+    docker_overall_healthy: "{{
+      docker_health_result.service_active and
+      docker_health_result.cri_service_active and
+      docker_health_result.daemon_responsive and
+      docker_health_result.cri_socket_exists
+    }}"
+
+- name: Update health results - Docker
+  ansible.builtin.set_fact:
+    health_results: "{{ health_results | combine({'docker': {'healthy': docker_overall_healthy, 'details': docker_health_result, 'timestamp': ansible_date_time.iso8601}}) }}"
+
+- name: Report Docker health issues
+  ansible.builtin.debug:
+    msg:
+      - "🐳 Docker Health Check Results:"
+      - "  Service Active: {{ docker_health_result.service_active }}"
+      - "  CRI Service Active: {{ docker_health_result.cri_service_active }}"
+      - "  Daemon Responsive: {{ docker_health_result.daemon_responsive }}"
+      - "  CRI Socket Exists: {{ docker_health_result.cri_socket_exists }}"
+      - "  Overall Healthy: {{ docker_overall_healthy }}"
+  when: not docker_overall_healthy
