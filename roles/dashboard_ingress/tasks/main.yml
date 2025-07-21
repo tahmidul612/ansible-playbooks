@@ -1,0 +1,277 @@
+---
+- name: Check if kubectl is available
+  ansible.builtin.command: which kubectl
+  register: kubectl_check
+  failed_when: false
+  changed_when: false
+
+- name: Fail if kubectl not found
+  ansible.builtin.fail:
+    msg: "kubectl is not installed. Please ensure Kubernetes is properly installed."
+  when: kubectl_check.rc != 0
+
+- name: Get user home directory
+  ansible.builtin.shell: echo $HOME
+  become_user: "{{ ansible_user }}"
+  register: user_home
+  changed_when: false
+
+- name: Set kubeconfig path
+  ansible.builtin.set_fact:
+    kubeconfig_path: "{{ user_home.stdout }}/.kube/config"
+
+- name: Verify Dashboard is installed
+  ansible.builtin.shell: |
+    kubectl get svc kubernetes-dashboard -n kubernetes-dashboard
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: dashboard_service_check
+  failed_when: dashboard_service_check.rc != 0
+
+- name: Verify Nginx Ingress Controller is running
+  ansible.builtin.shell: |
+    kubectl get pods -n ingress-nginx -l app.kubernetes.io/component=controller
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: ingress_controller_check
+  failed_when: "'Running' not in ingress_controller_check.stdout"
+
+- name: Create Dashboard Ingress resource (with TLS)
+  ansible.builtin.shell: |
+    cat <<EOF | kubectl apply -f -
+    apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: kubernetes-dashboard-ingress
+      namespace: kubernetes-dashboard
+      annotations:
+        nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+        nginx.ingress.kubernetes.io/ssl-redirect: "true"
+        nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+        nginx.ingress.kubernetes.io/ssl-passthrough: "true"
+        cert-manager.io/cluster-issuer: "{{ letsencrypt_issuer | default('letsencrypt-prod') }}"
+    spec:
+      ingressClassName: nginx
+      tls:
+      - hosts:
+        - {{ dashboard_domain }}
+        secretName: dashboard-tls-secret
+      rules:
+      - host: {{ dashboard_domain }}
+        http:
+          paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: kubernetes-dashboard
+                port:
+                  number: 443
+    EOF
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  when: use_letsencrypt | default(true)
+  register: dashboard_ingress_creation
+
+- name: Create Dashboard Ingress resource (without TLS)
+  ansible.builtin.shell: |
+    cat <<EOF | kubectl apply -f -
+    apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: kubernetes-dashboard-ingress
+      namespace: kubernetes-dashboard
+      annotations:
+        nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+        nginx.ingress.kubernetes.io/ssl-redirect: "true"
+        nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+        nginx.ingress.kubernetes.io/ssl-passthrough: "true"
+    spec:
+      ingressClassName: nginx
+      rules:
+      - host: {{ dashboard_domain }}
+        http:
+          paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: kubernetes-dashboard
+                port:
+                  number: 443
+    EOF
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  when: not (use_letsencrypt | default(true))
+  register: dashboard_ingress_creation
+
+- name: Wait for Ingress to get an address
+  ansible.builtin.shell: |
+    kubectl get ingress kubernetes-dashboard-ingress -n kubernetes-dashboard -o jsonpath='{.status.loadBalancer.ingress[0].ip}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: ingress_ip_check
+  until: ingress_ip_check.stdout != ""
+  retries: 10
+  delay: 30
+  failed_when: false
+
+- name: Get Ingress details
+  ansible.builtin.shell: |
+    kubectl get ingress kubernetes-dashboard-ingress -n kubernetes-dashboard -o yaml
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: ingress_details
+  changed_when: false
+
+- name: Get NodePort information for Nginx Ingress
+  ansible.builtin.shell: |
+    kubectl get svc ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.ports[?(@.port==80)].nodePort}{"\n"}{.spec.ports[?(@.port==443)].nodePort}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: nginx_nodeports
+  changed_when: false
+
+- name: Get cluster node IPs
+  ansible.builtin.shell: |
+    kubectl get nodes -o jsonpath='{.items[*].status.addresses[?(@.type=="InternalIP")].address}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: cluster_node_ips
+  changed_when: false
+
+- name: Create DNS configuration instructions
+  ansible.builtin.copy:
+    dest: "{{ user_home.stdout }}/k8s-ingress-configs/cloudflare-dns-setup.txt"
+    content: |
+      Cloudflare DNS Configuration for {{ dashboard_domain }}
+      ======================================================
+      
+      IMPORTANT: Configure these DNS records in your Cloudflare dashboard:
+      
+      For NodePort setup (recommended for Azure VMs):
+      --------------------------------------------------------
+      Record Type: A
+      Name: {{ dashboard_domain.split('.')[0] if '.' in dashboard_domain else dashboard_domain }}
+      Value: {{ ansible_default_ipv4.address if ansible_default_ipv4 is defined else 'YOUR_MASTER_NODE_PUBLIC_IP' }}
+      TTL: Auto
+      Proxy status: ⚠️ DNS only (grey cloud) - IMPORTANT!
+      
+      Alternative node IPs you can use:
+      {% for ip in cluster_node_ips.stdout.split() %}
+      - {{ ip }} (cluster internal IP)
+      {% endfor %}
+      
+      Nginx Ingress NodePorts:
+      - HTTP: {{ nginx_nodeports.stdout_lines[0] if nginx_nodeports.stdout_lines | length > 0 else 'N/A' }}
+      - HTTPS: {{ nginx_nodeports.stdout_lines[1] if nginx_nodeports.stdout_lines | length > 1 else 'N/A' }}
+      
+      ⚠️  CRITICAL CONFIGURATION NOTES:
+      ========================================
+      1. Set Proxy status to "DNS only" (grey cloud icon) in Cloudflare
+      2. This disables Cloudflare's proxy and allows direct connection
+      3. SSL will be handled by Let's Encrypt via cert-manager
+      4. Make sure ports 80 and 443 are open on your Azure VMs
+      
+      Testing DNS Resolution:
+      ----------------------
+      nslookup {{ dashboard_domain }}
+      dig {{ dashboard_domain }}
+      
+      Expected result: Should return {{ ansible_default_ipv4.address if ansible_default_ipv4 is defined else 'YOUR_VM_PUBLIC_IP' }}
+      
+      After DNS propagation (5-10 minutes), you should be able to access:
+      https://{{ dashboard_domain }}
+      
+      If using custom ports due to NodePort:
+      http://{{ dashboard_domain }}:{{ nginx_nodeports.stdout_lines[0] if nginx_nodeports.stdout_lines | length > 0 else 'HTTP_NODEPORT' }}
+      https://{{ dashboard_domain }}:{{ nginx_nodeports.stdout_lines[1] if nginx_nodeports.stdout_lines | length > 1 else 'HTTPS_NODEPORT' }}
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+
+- name: Create access instructions
+  ansible.builtin.copy:
+    dest: "{{ user_home.stdout }}/k8s-ingress-configs/dashboard-domain-access.txt"
+    content: |
+      Kubernetes Dashboard Domain Access
+      ==================================
+      
+      Domain: https://{{ dashboard_domain }}
+      Ingress Created: {{ ansible_date_time.iso8601 }}
+      
+      {% if use_letsencrypt | default(true) %}
+      TLS Configuration:
+      - Cert-manager issuer: {{ letsencrypt_issuer | default('letsencrypt-prod') }}
+      - Certificate secret: dashboard-tls-secret
+      {% endif %}
+      
+      SETUP CHECKLIST:
+      ☐ 1. Configure DNS in Cloudflare (see cloudflare-dns-setup.txt)
+      ☐ 2. Set Cloudflare proxy to "DNS only" (grey cloud)
+      ☐ 3. Wait for DNS propagation (5-10 minutes)
+      ☐ 4. Test domain resolution: nslookup {{ dashboard_domain }}
+      ☐ 5. Access dashboard: https://{{ dashboard_domain }}
+      {% if use_letsencrypt | default(true) %}
+      ☐ 6. Wait for Let's Encrypt certificate (2-5 minutes after first access)
+      {% endif %}
+      
+      ADMIN TOKEN (for login):
+      {{ dashboard_token.stdout if dashboard_token is defined else 'Run: kubectl -n kubernetes-dashboard create token admin-user' }}
+      
+      TROUBLESHOOTING:
+      ================
+      Check Ingress status:
+      kubectl get ingress -n kubernetes-dashboard
+      
+      Check certificate (if using Let's Encrypt):
+      kubectl get certificate -n kubernetes-dashboard
+      
+      Check Nginx logs:
+      kubectl logs -n ingress-nginx deployment/ingress-nginx-controller
+      
+      Test internal connectivity:
+      kubectl port-forward -n kubernetes-dashboard service/kubernetes-dashboard 8443:443
+      
+      Direct NodePort access (bypass domain):
+      https://{{ ansible_default_ipv4.address if ansible_default_ipv4 is defined else 'NODE_IP' }}:{{ nginx_nodeports.stdout_lines[1] if nginx_nodeports.stdout_lines | length > 1 else 'HTTPS_NODEPORT' }}
+      
+      Note: NodePort access might show certificate warnings since it bypasses the domain.
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+
+- name: Get admin token for dashboard access
+  ansible.builtin.shell: |
+    kubectl -n kubernetes-dashboard create token admin-user
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: dashboard_token
+  changed_when: false
+
+- name: Display setup summary
+  ansible.builtin.debug:
+    msg:
+      - "🌐 Dashboard Ingress created successfully!"
+      - ""
+      - "📋 NEXT STEPS:"
+      - "1. Configure Cloudflare DNS for: {{ dashboard_domain }}"
+      - "2. Point A record to: {{ ansible_default_ipv4.address if ansible_default_ipv4 is defined else 'YOUR_VM_PUBLIC_IP' }}"
+      - "3. Set Cloudflare proxy to 'DNS only' (grey cloud)"
+      - "4. Wait 5-10 minutes for DNS propagation"
+      - "5. Access: https://{{ dashboard_domain }}"
+      - ""
+      - "📄 Configuration files created:"
+      - "- ~/k8s-ingress-configs/cloudflare-dns-setup.txt"
+      - "- ~/k8s-ingress-configs/dashboard-domain-access.txt"
+      - ""
+      - "🔑 Admin token: {{ dashboard_token.stdout[:50] }}..."

@@ -1,0 +1,137 @@
+---
+- name: Check if kubectl is available
+  ansible.builtin.command: which kubectl
+  register: kubectl_check
+  failed_when: false
+  changed_when: false
+
+- name: Fail if kubectl not found
+  ansible.builtin.fail:
+    msg: "kubectl is not installed. Please ensure Kubernetes is properly installed."
+  when: kubectl_check.rc != 0
+
+- name: Get user home directory
+  ansible.builtin.shell: echo $HOME
+  become_user: "{{ ansible_user }}"
+  register: user_home
+  changed_when: false
+
+- name: Set kubeconfig path
+  ansible.builtin.set_fact:
+    kubeconfig_path: "{{ user_home.stdout }}/.kube/config"
+
+- name: Check if Nginx Ingress Controller namespace exists
+  ansible.builtin.shell: |
+    kubectl get namespace ingress-nginx
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: nginx_ingress_namespace_check
+  failed_when: false
+  changed_when: false
+
+- name: Install Nginx Ingress Controller
+  ansible.builtin.shell: |
+    kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v{{ nginx_ingress_version | default('1.8.4') }}/deploy/static/provider/cloud/deploy.yaml
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  when: nginx_ingress_namespace_check.rc != 0
+  register: nginx_ingress_install
+
+- name: Wait for Nginx Ingress Controller to be ready
+  ansible.builtin.shell: |
+    kubectl wait --namespace ingress-nginx \
+      --for=condition=ready pod \
+      --selector=app.kubernetes.io/component=controller \
+      --timeout=300s
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: nginx_ingress_ready
+  retries: 3
+  delay: 30
+
+- name: Get Nginx Ingress Controller service information
+  ansible.builtin.shell: |
+    kubectl get svc ingress-nginx-controller -n ingress-nginx -o json
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: nginx_service_info
+  changed_when: false
+
+- name: Parse Nginx service information
+  ansible.builtin.set_fact:
+    nginx_service: "{{ nginx_service_info.stdout | from_json }}"
+
+- name: Display Nginx Ingress Controller status
+  ansible.builtin.debug:
+    msg:
+      - "Nginx Ingress Controller installed successfully!"
+      - "Service Type: {{ nginx_service.spec.type }}"
+      - "External IP: {{ nginx_service.status.loadBalancer.ingress[0].ip | default('Pending') if nginx_service.status.loadBalancer.ingress is defined else 'None' }}"
+      - "Ports: {{ nginx_service.spec.ports | map(attribute='port') | list }}"
+
+- name: Check if using NodePort service type
+  ansible.builtin.set_fact:
+    use_nodeport: "{{ nginx_service.spec.type == 'NodePort' }}"
+
+- name: Get NodePort information if applicable
+  ansible.builtin.shell: |
+    kubectl get svc ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.ports[?(@.port==80)].nodePort}{"\n"}{.spec.ports[?(@.port==443)].nodePort}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: nodeport_info
+  when: use_nodeport
+  changed_when: false
+
+- name: Display NodePort information
+  ansible.builtin.debug:
+    msg:
+      - "NodePort HTTP: {{ nodeport_info.stdout_lines[0] if nodeport_info.stdout_lines | length > 0 else 'N/A' }}"
+      - "NodePort HTTPS: {{ nodeport_info.stdout_lines[1] if nodeport_info.stdout_lines | length > 1 else 'N/A' }}"
+  when: use_nodeport and nodeport_info.stdout_lines is defined
+
+- name: Create ingress configuration directory
+  ansible.builtin.file:
+    path: "{{ user_home.stdout }}/k8s-ingress-configs"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+
+- name: Save Nginx Ingress installation info
+  ansible.builtin.copy:
+    dest: "{{ user_home.stdout }}/k8s-ingress-configs/nginx-ingress-info.txt"
+    content: |
+      Nginx Ingress Controller Installation Info
+      =========================================
+      
+      Installation Date: {{ ansible_date_time.iso8601 }}
+      Version: {{ nginx_ingress_version | default('1.8.4') }}
+      Service Type: {{ nginx_service.spec.type }}
+      
+      {% if use_nodeport %}
+      NodePort Configuration:
+      - HTTP NodePort: {{ nodeport_info.stdout_lines[0] if nodeport_info.stdout_lines | length > 0 else 'N/A' }}
+      - HTTPS NodePort: {{ nodeport_info.stdout_lines[1] if nodeport_info.stdout_lines | length > 1 else 'N/A' }}
+      
+      Access URLs (replace <NODE-IP> with actual node IP):
+      - HTTP: http://<NODE-IP>:{{ nodeport_info.stdout_lines[0] if nodeport_info.stdout_lines | length > 0 else 'N/A' }}
+      - HTTPS: https://<NODE-IP>:{{ nodeport_info.stdout_lines[1] if nodeport_info.stdout_lines | length > 1 else 'N/A' }}
+      {% endif %}
+      
+      Next Steps:
+      1. Configure your domain DNS to point to the cluster nodes
+      2. Create Ingress resources for your applications
+      3. Set up TLS certificates (cert-manager recommended)
+      
+      Useful Commands:
+      - Check status: kubectl get pods -n ingress-nginx
+      - View logs: kubectl logs -n ingress-nginx deployment/ingress-nginx-controller
+      - Get service: kubectl get svc -n ingress-nginx
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'

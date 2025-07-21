@@ -160,14 +160,14 @@ ansible-playbook playbooks/install_dashboard.yml
 # Or use the deploy script
 ./deploy.sh install-dashboard
 
-# Custom dashboard version
-ansible-playbook playbooks/install_dashboard.yml -e k8s_dashboard_version=2.6.1
-
-# Access the dashboard (run on local machine)
-kubectl port-forward -n kubernetes-dashboard service/kubernetes-dashboard 8443:443
+# Setup Dashboard with subdomain access (Cloudflare DNS)
+./deploy.sh setup-dashboard-domain --domain dashboard.yourdomain.com --email admin@yourdomain.com
 ```
 
-After installation, access instructions and login token will be saved to `~/kubernetes-dashboard-access.txt` on the master node.
+**📚 Documentation:**
+
+- [Dashboard Installation Guide](docs/dashboard-installation.md) - Complete installation instructions
+- [Dashboard Domain Access Setup](docs/dashboard-domain-access.md) - Subdomain configuration with Cloudflare
 
 ### Reset Cluster
 
@@ -252,6 +252,21 @@ ansible-playbook playbooks/site.yml --check
 - Deploy Prometheus and Grafana for monitoring
 - Use EFK stack for centralized logging
 - Enable Kubernetes audit logging
+
+## Documentation
+
+This project includes comprehensive documentation in the `docs/` directory:
+
+### Core Documentation
+
+- [Dashboard Installation Guide](docs/dashboard-installation.md) - Complete Dashboard setup with authentication
+- [Dashboard Domain Access](docs/dashboard-domain-access.md) - Subdomain configuration with Cloudflare DNS
+
+### Additional Resources
+
+- [Troubleshooting Guide](docs/troubleshooting.md) - Common issues and solutions
+- [Health Check Documentation](docs/health-checks.md) - Component monitoring and validation
+- [Security Best Practices](docs/security.md) - Production deployment recommendations
 
 ## Contributing
 

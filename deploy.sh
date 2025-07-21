@@ -23,6 +23,7 @@ print_usage() {
     echo "  validate         - Run cluster validation tests"
     echo "  smoke-test       - Run smoke tests"
     echo "  install-dashboard - Install Kubernetes Dashboard (optional)"
+    echo "  setup-dashboard-domain - Setup Dashboard with subdomain access"
     echo "  reset            - Reset the cluster (requires confirmation)"
     echo "  help             - Show this help message"
     echo ""
@@ -72,6 +73,44 @@ run_playbook() {
     ansible-playbook "playbooks/$playbook" $extra_args
 }
 
+parse_domain_args() {
+    local domain=""
+    local email=""
+    local extra_vars=""
+    
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --domain)
+                domain="$2"
+                shift 2
+                ;;
+            --email)
+                email="$2"
+                shift 2
+                ;;
+            --staging-certs)
+                extra_vars="$extra_vars letsencrypt_issuer=letsencrypt-staging"
+                shift
+                ;;
+            *)
+                # Pass through other arguments
+                extra_vars="$extra_vars $1"
+                shift
+                ;;
+        esac
+    done
+    
+    if [[ -n "$domain" ]]; then
+        extra_vars="$extra_vars -e k8s_dashboard_domain=$domain"
+    fi
+    
+    if [[ -n "$email" ]]; then
+        extra_vars="$extra_vars -e letsencrypt_email=$email"
+    fi
+    
+    echo "$extra_vars"
+}
+
 # Main script
 case "$1" in
     deploy)
@@ -109,6 +148,12 @@ case "$1" in
     install-dashboard)
         echo -e "${GREEN}Installing Kubernetes Dashboard...${NC}"
         run_playbook "install_dashboard.yml" "${@:2}"
+        ;;
+        
+    setup-dashboard-domain)
+        echo -e "${GREEN}Setting up Dashboard with subdomain access...${NC}"
+        domain_args=$(parse_domain_args "${@:2}")
+        run_playbook "setup_dashboard_subdomain.yml" $domain_args
         ;;
         
     reset)
