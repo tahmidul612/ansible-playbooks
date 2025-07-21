@@ -18,6 +18,14 @@ calico_version: "v3.26.1"
 tailscale_authkey: "{{ lookup('env', 'TAILSCALE_AUTHKEY') }}"
 tailscale_accept_routes: true
 
+# Helm configuration
+install_helm: true
+helm_version: "latest"
+
+# Kubernetes Dashboard configuration
+k8s_dashboard_version: "2.7.0"
+k8s_dashboard_create_admin: true
+
 # Deployment configuration
 k8s_worker_batch_size: 2
 repair_batch_size: 1

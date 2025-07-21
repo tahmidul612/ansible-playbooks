@@ -24,6 +24,12 @@
         name: kubernetes_health_check
       tags: [kubernetes]
     
+    - name: Run Helm health check
+      ansible.builtin.include_role:
+        name: helm_health_check
+      tags: [helm]
+      when: k8s_master | default(false)
+    
     - name: Generate health report
       ansible.builtin.set_fact:
         health_report:
@@ -39,6 +45,9 @@
             components_healthy: "{{ k8s_components_healthy | default(false) }}"
             cluster_healthy: "{{ k8s_cluster_healthy | default(false) }}"
             issues: "{{ k8s_issues | default([]) }}"
+          helm:
+            healthy: "{{ helm_healthy | default(false) if k8s_master | default(false) else 'N/A' }}"
+            issues: "{{ helm_issues | default([]) if k8s_master | default(false) else [] }}"
     
     - name: Display health summary
       ansible.builtin.debug:

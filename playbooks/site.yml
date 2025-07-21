@@ -38,6 +38,10 @@
       tags: [kubernetes, k8s-master]
       vars:
         internal_ip: "{{ hostvars[inventory_hostname]['internal_ip'] }}"
+    
+    - role: helm
+      tags: [helm, kubernetes]
+      when: install_helm | default(true)
 
 - name: Deploy Kubernetes Workers
   hosts: k8s_workers

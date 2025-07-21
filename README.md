@@ -10,6 +10,8 @@ This project provides a comprehensive set of Ansible playbooks and roles to depl
 - **Modular Design**: Separate roles for each component with cleanup capabilities
 - **Validation**: Comprehensive validation and smoke testing playbooks
 - **Error Handling**: Robust retry logic and error recovery
+- **Helm Integration**: Automatic Helm installation with Kubernetes deployment
+- **Dashboard Support**: Optional Kubernetes Dashboard with secure token-based access
 
 ## Prerequisites
 
@@ -47,6 +49,10 @@ This project provides a comprehensive set of Ansible playbooks and roles to depl
 │   ├── kubernetes/
 │   ├── kubernetes_health_check/
 │   ├── kubernetes_cleanup/
+│   ├── helm/
+│   ├── helm_health_check/
+│   ├── helm_cleanup/
+│   ├── k8s_dashboard/
 │   ├── tailscale/
 │   ├── tailscale_health_check/
 │   └── tailscale_cleanup/
@@ -87,9 +93,11 @@ Or update the default in `inventory/group_vars/all.yml`.
 Review and update `inventory/group_vars/all.yml` for:
 
 - Kubernetes version
-- Network configuration
+- Network configuration  
 - Retry settings
 - Cleanup behavior
+- Helm installation settings
+- Dashboard configuration
 
 ## Usage
 
@@ -103,6 +111,10 @@ ansible-playbook playbooks/site.yml
 ansible-playbook playbooks/site.yml --tags docker
 ansible-playbook playbooks/site.yml --tags tailscale
 ansible-playbook playbooks/site.yml --tags kubernetes
+ansible-playbook playbooks/site.yml --tags helm
+
+# Skip Helm installation
+ansible-playbook playbooks/site.yml -e install_helm=false
 ```
 
 ### Health Checks
@@ -138,6 +150,24 @@ ansible-playbook playbooks/smoke_test.yml
 # Keep test resources for debugging
 ansible-playbook playbooks/smoke_test.yml -e cleanup_smoke_test=false
 ```
+
+### Kubernetes Dashboard
+
+```bash
+# Install Kubernetes Dashboard
+ansible-playbook playbooks/install_dashboard.yml
+
+# Or use the deploy script
+./deploy.sh install-dashboard
+
+# Custom dashboard version
+ansible-playbook playbooks/install_dashboard.yml -e k8s_dashboard_version=2.6.1
+
+# Access the dashboard (run on local machine)
+kubectl port-forward -n kubernetes-dashboard service/kubernetes-dashboard 8443:443
+```
+
+After installation, access instructions and login token will be saved to `~/kubernetes-dashboard-access.txt` on the master node.
 
 ### Reset Cluster
 

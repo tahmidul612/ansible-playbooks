@@ -16,14 +16,15 @@ print_usage() {
     echo "Usage: $0 [command] [options]"
     echo ""
     echo "Commands:"
-    echo "  deploy       - Deploy the complete Kubernetes cluster"
-    echo "  health       - Check health of all components"
-    echo "  repair       - Repair unhealthy components"
-    echo "  fix-cri      - Fix CRI socket conflicts (containerd vs cri-dockerd)"
-    echo "  validate     - Run cluster validation tests"
-    echo "  smoke-test   - Run smoke tests"
-    echo "  reset        - Reset the cluster (requires confirmation)"
-    echo "  help         - Show this help message"
+    echo "  deploy           - Deploy the complete Kubernetes cluster"
+    echo "  health           - Check health of all components"
+    echo "  repair           - Repair unhealthy components"
+    echo "  fix-cri          - Fix CRI socket conflicts (containerd vs cri-dockerd)"
+    echo "  validate         - Run cluster validation tests"
+    echo "  smoke-test       - Run smoke tests"
+    echo "  install-dashboard - Install Kubernetes Dashboard (optional)"
+    echo "  reset            - Reset the cluster (requires confirmation)"
+    echo "  help             - Show this help message"
     echo ""
     echo "Options:"
     echo "  --tags       - Run specific tags (e.g., --tags docker,tailscale)"
@@ -103,6 +104,11 @@ case "$1" in
     smoke-test)
         echo -e "${GREEN}Running smoke tests...${NC}"
         run_playbook "smoke_test.yml" "${@:2}"
+        ;;
+        
+    install-dashboard)
+        echo -e "${GREEN}Installing Kubernetes Dashboard...${NC}"
+        run_playbook "install_dashboard.yml" "${@:2}"
         ;;
         
     reset)

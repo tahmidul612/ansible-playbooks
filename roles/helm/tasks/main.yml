@@ -1,0 +1,52 @@
+---
+- name: Check if Helm is installed
+  ansible.builtin.command: which helm
+  register: helm_installed
+  failed_when: false
+  changed_when: false
+
+- name: Get Helm version if installed
+  ansible.builtin.command: helm version --short
+  register: helm_version_check
+  failed_when: false
+  changed_when: false
+  when: helm_installed.rc == 0
+
+- name: Download Helm installation script
+  ansible.builtin.get_url:
+    url: https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+    dest: /tmp/get-helm-3.sh
+    mode: '0755'
+  when: helm_installed.rc != 0
+
+- name: Install Helm
+  ansible.builtin.shell: /tmp/get-helm-3.sh
+  when: helm_installed.rc != 0
+  changed_when: true
+
+- name: Verify Helm installation
+  ansible.builtin.command: helm version --short
+  register: helm_version_verify
+  changed_when: false
+
+- name: Add stable Helm repository
+  ansible.builtin.shell: |
+    helm repo add stable https://charts.helm.sh/stable
+    helm repo update
+  become_user: "{{ ansible_user }}"
+  when: k8s_master | default(false)
+  changed_when: true
+
+- name: Add bitnami Helm repository
+  ansible.builtin.shell: |
+    helm repo add bitnami https://charts.bitnami.com/bitnami
+    helm repo update
+  become_user: "{{ ansible_user }}"
+  when: k8s_master | default(false)
+  changed_when: true
+
+- name: Display Helm installation status
+  ansible.builtin.debug:
+    msg:
+      - "Helm installed: {{ helm_installed.rc == 0 or helm_version_verify.rc == 0 }}"
+      - "Helm version: {{ helm_version_verify.stdout | default('Not available') }}"

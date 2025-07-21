@@ -1,0 +1,172 @@
+---
+- name: Troubleshoot Kubernetes Dashboard Access
+  hosts: k8s_master
+  become: true
+  gather_facts: true
+  
+  vars:
+    dashboard_local_port: 8443
+    dashboard_service_port: 443
+  
+  tasks:
+    - name: Get user home directory
+      ansible.builtin.shell: echo $HOME
+      become_user: "{{ ansible_user }}"
+      register: user_home
+      changed_when: false
+    
+    - name: Set kubeconfig path
+      ansible.builtin.set_fact:
+        kubeconfig_path: "{{ user_home.stdout }}/.kube/config"
+    
+    - name: Check Dashboard pods status
+      ansible.builtin.shell: |
+        kubectl get pods -n kubernetes-dashboard -o wide
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      become_user: "{{ ansible_user }}"
+      register: dashboard_pods
+      changed_when: false
+    
+    - name: Display Dashboard pods
+      ansible.builtin.debug:
+        var: dashboard_pods.stdout_lines
+    
+    - name: Check Dashboard service details
+      ansible.builtin.shell: |
+        kubectl get svc kubernetes-dashboard -n kubernetes-dashboard -o yaml
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      become_user: "{{ ansible_user }}"
+      register: dashboard_service
+      changed_when: false
+    
+    - name: Test direct pod connectivity
+      ansible.builtin.shell: |
+        POD_NAME=$(kubectl get pod -n kubernetes-dashboard -l k8s-app=kubernetes-dashboard -o jsonpath='{.items[0].metadata.name}')
+        kubectl exec -n kubernetes-dashboard $POD_NAME -- wget --spider --timeout=5 --tries=1 https://localhost:8443/ 2>&1 || echo "Pod internal test failed"
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      become_user: "{{ ansible_user }}"
+      register: pod_connectivity
+      failed_when: false
+      changed_when: false
+    
+    - name: Display pod connectivity test
+      ansible.builtin.debug:
+        var: pod_connectivity.stdout_lines
+    
+    - name: Create NodePort service for Dashboard (temporary)
+      ansible.builtin.shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: kubernetes-dashboard-nodeport
+          namespace: kubernetes-dashboard
+          labels:
+            k8s-app: kubernetes-dashboard
+        spec:
+          type: NodePort
+          ports:
+          - port: 443
+            protocol: TCP
+            targetPort: 8443
+            nodePort: 30443
+          selector:
+            k8s-app: kubernetes-dashboard
+        EOF
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      become_user: "{{ ansible_user }}"
+      register: nodeport_service
+    
+    - name: Get node IP addresses
+      ansible.builtin.shell: |
+        kubectl get nodes -o jsonpath='{.items[*].status.addresses[?(@.type=="InternalIP")].address}'
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      become_user: "{{ ansible_user }}"
+      register: node_ips
+      changed_when: false
+    
+    - name: Test NodePort connectivity
+      ansible.builtin.shell: |
+        timeout 10 curl -k -v https://{{ ansible_default_ipv4.address }}:30443 2>&1 | head -10 || echo "NodePort test completed"
+      register: nodeport_test
+      failed_when: false
+      changed_when: false
+    
+    - name: Create Dashboard access script
+      ansible.builtin.copy:
+        dest: "{{ user_home.stdout }}/dashboard-access.sh"
+        content: |
+          #!/bin/bash
+          
+          echo "=== Kubernetes Dashboard Access Methods ==="
+          echo ""
+          
+          # Get the admin token
+          TOKEN=$(kubectl -n kubernetes-dashboard create token admin-user 2>/dev/null)
+          
+          echo "🔐 Admin Token:"
+          echo "$TOKEN"
+          echo ""
+          
+          echo "🌐 Access Methods:"
+          echo ""
+          
+          echo "Method 1: Port Forward (run from your local machine)"
+          echo "kubectl port-forward -n kubernetes-dashboard service/kubernetes-dashboard 8443:443"
+          echo "Then visit: https://localhost:8443"
+          echo ""
+          
+          echo "Method 2: NodePort (temporary - already configured)"
+          echo "Visit: https://{{ ansible_default_ipv4.address }}:30443"
+          echo "(Use the token above to login)"
+          echo ""
+          
+          echo "Method 3: kubectl proxy"
+          echo "kubectl proxy --port=8001"
+          echo "Then visit: http://localhost:8001/api/v1/namespaces/kubernetes-dashboard/services/https:kubernetes-dashboard:/proxy/"
+          echo ""
+          
+          echo "Method 4: Direct pod access (for troubleshooting)"
+          POD_NAME=$(kubectl get pod -n kubernetes-dashboard -l k8s-app=kubernetes-dashboard -o jsonpath='{.items[0].metadata.name}')
+          echo "kubectl port-forward -n kubernetes-dashboard pod/$POD_NAME 8443:8443"
+          echo ""
+          
+          echo "📝 Notes:"
+          echo "- Accept the self-signed certificate warning in your browser"
+          echo "- Use the token above to login"
+          echo "- NodePort method exposes Dashboard on all cluster nodes"
+          echo "- Remove NodePort service after testing: kubectl delete svc kubernetes-dashboard-nodeport -n kubernetes-dashboard"
+          
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0755'
+    
+    - name: Display troubleshooting results
+      ansible.builtin.debug:
+        msg:
+          - "🔍 Dashboard Troubleshooting Complete"
+          - ""
+          - "✅ Dashboard Pods: {{ 'Running' if 'Running' in dashboard_pods.stdout else 'Check pods status above' }}"
+          - "🌐 NodePort Access: https://{{ ansible_default_ipv4.address }}:30443"
+          - "📄 Access script created: {{ user_home.stdout }}/dashboard-access.sh"
+          - ""
+          - "🚀 Quick Access:"
+          - "1. Run: ./dashboard-access.sh"
+          - "2. Try NodePort: https://{{ ansible_default_ipv4.address }}:30443"
+          - "3. Use the displayed token to login"
+    
+    - name: Run the access script to display immediate info
+      ansible.builtin.shell: |
+        {{ user_home.stdout }}/dashboard-access.sh
+      become_user: "{{ ansible_user }}"
+      register: access_info
+      changed_when: false
+    
+    - name: Show access information
+      ansible.builtin.debug:
+        var: access_info.stdout_lines
