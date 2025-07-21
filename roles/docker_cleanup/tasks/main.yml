@@ -6,6 +6,13 @@
     enabled: false
   failed_when: false
 
+- name: Stop containerd service
+  ansible.builtin.systemd:
+    name: containerd
+    state: stopped
+    enabled: false
+  failed_when: false
+
 - name: Stop cri-docker services
   ansible.builtin.systemd:
     name: "{{ item }}"
@@ -44,6 +51,9 @@
     - /etc/docker
     - /var/run/docker.sock
     - /var/run/cri-dockerd.sock
+    - /var/run/containerd
+    - /var/lib/containerd
+    - /etc/containerd
     - /opt/cri-dockerd
   failed_when: false
 

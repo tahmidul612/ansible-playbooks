@@ -11,7 +11,33 @@
     enabled: false
   failed_when: false
 
-- name: Remove Kubernetes packages
+- name: Check for held packages
+  ansible.builtin.shell: |
+    dpkg --get-selections | grep -E '^(kubeadm|kubectl|kubelet|kubernetes-cni)\s+hold' | awk '{print $1}'
+  register: held_packages
+  changed_when: false
+  failed_when: false
+
+- name: Unhold Kubernetes packages
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: install
+  loop: "{{ held_packages.stdout_lines }}"
+  when: held_packages.stdout_lines | length > 0
+  failed_when: false
+
+- name: Force remove Kubernetes packages with dpkg
+  ansible.builtin.shell: |
+    dpkg --remove --force-remove-reinstreq {{ item }} || true
+  loop:
+    - kubeadm
+    - kubectl
+    - kubelet
+    - kubernetes-cni
+  failed_when: false
+  changed_when: true
+
+- name: Clean up with apt
   ansible.builtin.apt:
     name:
       - kubeadm
@@ -21,7 +47,16 @@
     state: absent
     purge: true
     autoremove: true
+    force: true
   failed_when: false
+
+- name: Fix any broken packages
+  ansible.builtin.shell: |
+    apt-get -f install -y
+    apt-get autoremove -y
+    apt-get autoclean -y
+  failed_when: false
+  changed_when: true
 
 - name: Remove Kubernetes directories
   ansible.builtin.file:

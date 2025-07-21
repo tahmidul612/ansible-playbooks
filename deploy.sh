@@ -19,6 +19,7 @@ print_usage() {
     echo "  deploy       - Deploy the complete Kubernetes cluster"
     echo "  health       - Check health of all components"
     echo "  repair       - Repair unhealthy components"
+    echo "  fix-cri      - Fix CRI socket conflicts (containerd vs cri-dockerd)"
     echo "  validate     - Run cluster validation tests"
     echo "  smoke-test   - Run smoke tests"
     echo "  reset        - Reset the cluster (requires confirmation)"
@@ -87,6 +88,11 @@ case "$1" in
     repair)
         echo -e "${GREEN}Starting component repair...${NC}"
         run_playbook "repair.yml" "${@:2}"
+        ;;
+        
+    fix-cri)
+        echo -e "${GREEN}Fixing CRI socket conflict...${NC}"
+        run_playbook "fix_cri_conflict.yml" "${@:2}"
         ;;
         
     validate)

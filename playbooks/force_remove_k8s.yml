@@ -1,0 +1,148 @@
+---
+- name: Force Remove Kubernetes Components
+  hosts: all
+  become: true
+  gather_facts: false
+  
+  vars:
+    confirm_force_remove: false
+  
+  pre_tasks:
+    - name: Confirm force removal
+      ansible.builtin.fail:
+        msg: "Force removal cancelled. Set confirm_force_remove=true to proceed."
+      when: not confirm_force_remove
+    
+    - name: Warning
+      ansible.builtin.debug:
+        msg:
+          - "WARNING: This will forcefully remove ALL Kubernetes components!"
+          - "This may leave the system in an inconsistent state."
+          - "Host: {{ inventory_hostname }}"
+  
+  tasks:
+    - name: Kill all Kubernetes processes
+      ansible.builtin.shell: |
+        pkill -9 -f kube || true
+        pkill -9 -f etcd || true
+      failed_when: false
+    
+    - name: Stop all Kubernetes services
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop:
+        - kubelet
+        - kube-proxy
+      failed_when: false
+    
+    - name: Get list of held packages
+      ansible.builtin.shell: |
+        dpkg --get-selections | grep hold | awk '{print $1}'
+      register: all_held_packages
+      changed_when: false
+    
+    - name: Unhold ALL packages
+      ansible.builtin.shell: |
+        apt-mark unhold {{ item }}
+      loop: "{{ all_held_packages.stdout_lines }}"
+      when: all_held_packages.stdout_lines | length > 0
+      failed_when: false
+    
+    - name: Force remove with dpkg
+      ansible.builtin.shell: |
+        # Remove package database entries
+        for pkg in kubeadm kubectl kubelet kubernetes-cni; do
+          dpkg --purge --force-all $pkg 2>/dev/null || true
+          dpkg --remove --force-remove-reinstreq $pkg 2>/dev/null || true
+        done
+      failed_when: false
+      changed_when: true
+    
+    - name: Clean package database
+      ansible.builtin.shell: |
+        # Clean up dpkg database
+        rm -f /var/lib/dpkg/info/kube*
+        rm -f /var/lib/dpkg/info/kubernetes*
+        dpkg --configure -a
+      failed_when: false
+      changed_when: true
+    
+    - name: Force apt cleanup
+      ansible.builtin.shell: |
+        apt-get remove --purge -y -f kubeadm kubectl kubelet kubernetes-cni || true
+        apt-get autoremove -y -f
+        apt-get clean
+        apt-get -f install -y
+      failed_when: false
+      changed_when: true
+    
+    - name: Remove all Kubernetes files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/kubernetes
+        - /var/lib/kubelet
+        - /var/lib/etcd
+        - /var/lib/kube-proxy
+        - /etc/cni
+        - /opt/cni
+        - /var/lib/cni
+        - /var/run/kubernetes
+        - /var/log/pods
+        - /etc/systemd/system/kubelet.service
+        - /etc/systemd/system/kubelet.service.d
+        - /usr/bin/kubeadm
+        - /usr/bin/kubectl
+        - /usr/bin/kubelet
+        - /usr/bin/kube-proxy
+      failed_when: false
+    
+    - name: Remove repository files
+      ansible.builtin.shell: |
+        rm -f /etc/apt/sources.list.d/*kube*
+        rm -f /etc/apt/sources.list.d/*k8s*
+        rm -f /etc/apt/keyrings/*kube*
+        rm -f /etc/apt/keyrings/*k8s*
+        rm -f /usr/share/keyrings/*kube*
+        rm -f /usr/share/keyrings/*k8s*
+      failed_when: false
+      changed_when: true
+    
+    - name: Clean iptables
+      ansible.builtin.shell: |
+        iptables -F && iptables -t nat -F && iptables -t mangle -F && iptables -X
+        iptables-save | grep -v KUBE | iptables-restore || true
+      failed_when: false
+      changed_when: true
+    
+    - name: Remove network interfaces
+      ansible.builtin.shell: |
+        for iface in $(ip link show | grep -E '^[0-9]+: (cni|flannel|cali|tunl|vxlan|weave|kube)' | cut -d: -f2); do
+          ip link delete $iface 2>/dev/null || true
+        done
+      failed_when: false
+      changed_when: true
+    
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+    
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+    
+    - name: Final verification
+      ansible.builtin.shell: |
+        echo "=== Checking for remaining Kubernetes packages ==="
+        dpkg -l | grep -E "(kube|k8s)" || echo "No Kubernetes packages found"
+        echo -e "\n=== Checking for remaining Kubernetes files ==="
+        find /etc /var/lib /usr/bin -name "*kube*" -o -name "*k8s*" 2>/dev/null | head -20 || echo "No significant files found"
+      register: final_check
+      changed_when: false
+    
+    - name: Display final status
+      ansible.builtin.debug:
+        var: final_check.stdout_lines

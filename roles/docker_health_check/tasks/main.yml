@@ -42,7 +42,7 @@
   register: docker_daemon_config
 
 - name: Validate Docker daemon configuration
-  ansible.builtin.command: docker info --format '{{.CgroupDriver}}'
+  ansible.builtin.shell: docker info | grep -i 'cgroup driver' | awk '{print $3}'
   register: docker_cgroup_driver
   failed_when: false
   changed_when: false

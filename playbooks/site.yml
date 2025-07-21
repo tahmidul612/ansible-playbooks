@@ -53,6 +53,18 @@
   hosts: k8s_master
   become: true
   tasks:
+    - name: Get user home directory
+      ansible.builtin.shell: echo $HOME
+      become_user: "{{ ansible_user }}"
+      register: user_home
+      changed_when: false
+      tags: [always]
+    
+    - name: Set kubeconfig path
+      ansible.builtin.set_fact:
+        kubeconfig_path: "{{ user_home.stdout }}/.kube/config"
+      tags: [always]
+    
     - name: Run cluster validation
       ansible.builtin.include_tasks: ../roles/kubernetes_health_check/tasks/main.yml
       tags: [validation, never]
@@ -63,6 +75,8 @@
         kubectl get nodes -o wide
         echo -e "\n=== System Pods ==="
         kubectl get pods -n kube-system
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
       register: cluster_info
       become_user: "{{ ansible_user }}"
       changed_when: false

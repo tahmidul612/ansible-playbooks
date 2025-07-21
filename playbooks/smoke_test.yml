@@ -10,9 +10,32 @@
     test_service: "nginx-service"
   
   tasks:
+    - name: Get user home directory
+      ansible.builtin.shell: echo $HOME
+      become_user: "{{ ansible_user }}"
+      register: user_home
+      changed_when: false
+    
+    - name: Set kubeconfig path
+      ansible.builtin.set_fact:
+        kubeconfig_path: "{{ user_home.stdout }}/.kube/config"
+    
+    - name: Ensure kubectl is configured
+      ansible.builtin.stat:
+        path: "{{ kubeconfig_path }}"
+      register: kubeconfig_check
+      become_user: "{{ ansible_user }}"
+    
+    - name: Fail if kubeconfig not found
+      ansible.builtin.fail:
+        msg: "Kubeconfig not found at {{ kubeconfig_path }}. Please ensure the cluster is deployed."
+      when: not kubeconfig_check.stat.exists
+    
     - name: Create test namespace
       ansible.builtin.shell: |
         kubectl create namespace {{ test_namespace }} --dry-run=client -o yaml | kubectl apply -f -
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
       become_user: "{{ ansible_user }}"
     
     - name: Deploy test application
@@ -60,17 +83,23 @@
             targetPort: 80
           type: ClusterIP
         EOF
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
       become_user: "{{ ansible_user }}"
     
     - name: Wait for deployment to be ready
       ansible.builtin.shell: |
         kubectl rollout status deployment/{{ test_deployment }} -n {{ test_namespace }} --timeout=300s
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
       become_user: "{{ ansible_user }}"
       register: rollout_status
     
     - name: Test pod connectivity
       ansible.builtin.shell: |
         kubectl run --rm -it --restart=Never curl-test --image=curlimages/curl:latest -n {{ test_namespace }} -- curl -s http://{{ test_service }}
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
       become_user: "{{ ansible_user }}"
       register: curl_test
       failed_when: "'nginx' not in curl_test.stdout"
@@ -78,6 +107,8 @@
     - name: Test DNS resolution
       ansible.builtin.shell: |
         kubectl run --rm -it --restart=Never dns-test --image=busybox:latest -n {{ test_namespace }} -- nslookup {{ test_service }}.{{ test_namespace }}.svc.cluster.local
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
       become_user: "{{ ansible_user }}"
       register: dns_test
     
@@ -85,6 +116,8 @@
       ansible.builtin.shell: |
         # Get pods on different nodes
         kubectl get pods -n {{ test_namespace }} -o wide --no-headers | awk '{print $1, $7}' | sort -k2 | head -2
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
       become_user: "{{ ansible_user }}"
       register: pod_nodes
     
@@ -99,12 +132,14 @@
     - name: Cleanup smoke test resources
       ansible.builtin.shell: |
         kubectl delete namespace {{ test_namespace }} --wait=true
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
       become_user: "{{ ansible_user }}"
       when: cleanup_smoke_test | default(true)
     
     - name: Create smoke test report
       ansible.builtin.copy:
-        dest: "{{ ansible_env.HOME }}/k8s-smoke-test-{{ ansible_date_time.epoch }}.txt"
+        dest: "{{ user_home.stdout }}/k8s-smoke-test-{{ ansible_date_time.epoch }}.txt"
         content: |
           Kubernetes Cluster Smoke Test Report
           ====================================

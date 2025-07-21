@@ -23,12 +23,35 @@
         expected: "kubernetes.default.svc.cluster.local"
     
   tasks:
+    - name: Get user home directory
+      ansible.builtin.shell: echo $HOME
+      become_user: "{{ ansible_user }}"
+      register: user_home
+      changed_when: false
+    
+    - name: Set kubeconfig path
+      ansible.builtin.set_fact:
+        kubeconfig_path: "{{ user_home.stdout }}/.kube/config"
+    
+    - name: Ensure kubectl is configured
+      ansible.builtin.stat:
+        path: "{{ kubeconfig_path }}"
+      register: kubeconfig_check
+      become_user: "{{ ansible_user }}"
+    
+    - name: Fail if kubeconfig not found
+      ansible.builtin.fail:
+        msg: "Kubeconfig not found at {{ kubeconfig_path }}. Please ensure the cluster is deployed."
+      when: not kubeconfig_check.stat.exists
+    
     - name: Wait for cluster to stabilize
       ansible.builtin.wait_for:
         timeout: 30
     
     - name: Run validation tests
       ansible.builtin.shell: "{{ item.command }}"
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
       register: test_results
       become_user: "{{ ansible_user }}"
       loop: "{{ validation_tests }}"
@@ -55,7 +78,7 @@
     
     - name: Generate validation report
       ansible.builtin.copy:
-        dest: "{{ ansible_env.HOME }}/k8s-validation-report-{{ ansible_date_time.epoch }}.json"
+        dest: "{{ user_home.stdout }}/k8s-validation-report-{{ ansible_date_time.epoch }}.json"
         content: |
           {
             "timestamp": "{{ ansible_date_time.iso8601 }}",
@@ -83,6 +106,8 @@
     - name: Check node registration
       ansible.builtin.shell: |
         kubectl get node {{ inventory_hostname }} -o json | jq -r '.status.conditions[] | select(.type=="Ready") | .status'
+      environment:
+        KUBECONFIG: "{{ hostvars[groups['k8s_master'][0]]['kubeconfig_path'] }}"
       delegate_to: "{{ groups['k8s_master'][0] }}"
       become_user: "{{ hostvars[groups['k8s_master'][0]]['ansible_user'] }}"
       register: node_status

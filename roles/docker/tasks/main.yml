@@ -52,6 +52,13 @@
     state: present
     update_cache: true
 
+- name: Stop and disable containerd (we use cri-dockerd instead)
+  ansible.builtin.systemd:
+    name: containerd
+    state: stopped
+    enabled: false
+  failed_when: false
+
 - name: Create Docker daemon configuration directory
   ansible.builtin.file:
     path: /etc/docker
