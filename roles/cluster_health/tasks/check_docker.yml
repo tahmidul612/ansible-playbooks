@@ -20,7 +20,7 @@
 
 - name: Check Docker containers
   ansible.builtin.shell: |
-    docker ps -a --format "table {{.Names}}\t{{.Status}}"
+    docker ps -a --format "table {{ '{{.Names}}' }}\t{{ '{{.Status}}' }}"
   register: docker_containers
   failed_when: false
   changed_when: false
@@ -34,9 +34,9 @@
   ansible.builtin.set_fact:
     docker_health_result:
       service_active: "{{ docker_service_status.status.ActiveState == 'active' }}"
-      service_enabled: "{{ docker_service_status.status.UnitFileState == 'enabled' }}"
+      service_enabled: "{{ docker_service_status.status.UnitFileState | default('unknown') == 'enabled' }}"
       cri_service_active: "{{ cri_docker_service_status.status.ActiveState == 'active' }}"
-      cri_service_enabled: "{{ cri_docker_service_status.status.UnitFileState == 'enabled' }}"
+      cri_service_enabled: "{{ cri_docker_service_status.status.UnitFileState | default('unknown') == 'enabled' }}"
       daemon_responsive: "{{ docker_cgroup_driver.rc == 0 }}"
       cgroup_driver: "{{ docker_cgroup_driver.stdout | default('unknown') }}"
       cri_socket_exists: "{{ cri_socket_stat.stat.exists | default(false) }}"

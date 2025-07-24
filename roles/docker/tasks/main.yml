@@ -1,7 +1,13 @@
 ---
 - name: Run Docker health check
   ansible.builtin.include_role:
-    name: docker_health_check
+    name: cluster_health
+  vars:
+    check_docker: true
+    check_tailscale: false
+    check_kubernetes: false
+    check_helm: false
+    check_ingress_system: false
 
 - name: Clean up Docker if unhealthy
   block:
@@ -11,8 +17,15 @@
     
     - name: Run Docker cleanup
       ansible.builtin.include_role:
-        name: docker_cleanup
-  when: not docker_healthy
+        name: cluster_cleanup
+      vars:
+        cleanup_docker: true
+        cleanup_tailscale: false
+        cleanup_kubernetes: false
+        cleanup_helm: false
+        cleanup_dashboard: false
+        cleanup_ingress_system: false
+  when: not (health_results.docker.healthy | default(false))
 
 - name: Install Docker dependencies
   ansible.builtin.apt:

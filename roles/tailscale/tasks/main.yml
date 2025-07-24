@@ -1,7 +1,13 @@
 ---
 - name: Run Tailscale health check
   ansible.builtin.include_role:
-    name: tailscale_health_check
+    name: cluster_health
+  vars:
+    check_docker: false
+    check_tailscale: true
+    check_kubernetes: false
+    check_helm: false
+    check_ingress_system: false
 
 - name: Clean up Tailscale if unhealthy
   block:
@@ -11,8 +17,15 @@
     
     - name: Run Tailscale cleanup
       ansible.builtin.include_role:
-        name: tailscale_cleanup
-  when: not tailscale_healthy
+        name: cluster_cleanup
+      vars:
+        cleanup_docker: false
+        cleanup_tailscale: true
+        cleanup_kubernetes: false
+        cleanup_helm: false
+        cleanup_dashboard: false
+        cleanup_ingress_system: false
+  when: not (health_results.tailscale.healthy | default(false))
 
 - name: Install Tailscale dependencies
   ansible.builtin.apt:

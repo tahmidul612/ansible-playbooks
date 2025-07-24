@@ -13,26 +13,19 @@
   tasks:
     - name: Run health checks
       block:
-        - name: Check Docker health
+        - name: Run consolidated health checks
           ansible.builtin.include_role:
-            name: docker_health_check
-          when: not repair_docker
-        
-        - name: Check Tailscale health
-          ansible.builtin.include_role:
-            name: tailscale_health_check
-          when: not repair_tailscale
-        
-        - name: Check Kubernetes health
-          ansible.builtin.include_role:
-            name: kubernetes_health_check
-          when: not repair_kubernetes
+            name: cluster_health
+          vars:
+            check_docker: "{{ not repair_docker }}"
+            check_tailscale: "{{ not repair_tailscale }}"
+            check_kubernetes: "{{ not repair_kubernetes }}"
     
     - name: Determine what needs repair
       ansible.builtin.set_fact:
-        needs_docker_repair: "{{ repair_docker or not (docker_healthy | default(true)) }}"
-        needs_tailscale_repair: "{{ repair_tailscale or not (tailscale_healthy | default(true)) }}"
-        needs_kubernetes_repair: "{{ repair_kubernetes or not (k8s_cluster_healthy | default(true)) }}"
+        needs_docker_repair: "{{ repair_docker or not (health_results.docker.healthy | default(true)) }}"
+        needs_tailscale_repair: "{{ repair_tailscale or not (health_results.tailscale.healthy | default(true)) }}"
+        needs_kubernetes_repair: "{{ repair_kubernetes or not (health_results.kubernetes.healthy | default(true)) }}"
     
     - name: Display repair plan
       ansible.builtin.debug:
