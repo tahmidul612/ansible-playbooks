@@ -1,4 +1,22 @@
 ---
+- name: Read Tailscale auth key from local file
+  ansible.builtin.slurp:
+    src: "{{ playbook_dir }}/keys.txt"
+  register: keys_file
+  delegate_to: localhost
+  run_once: true
+  failed_when: false
+
+- name: Set Tailscale auth key
+  ansible.builtin.set_fact:
+    tailscale_authkey: "{{ 
+      tailscale_authkey | default(
+        (keys_file.content | b64decode | split('\n'))[0] | trim
+        if keys_file.content is defined 
+        else lookup('env', 'TAILSCALE_AUTHKEY') 
+      )
+    }}"
+
 - name: Run Tailscale health check
   ansible.builtin.include_role:
     name: cluster_health
@@ -42,15 +60,16 @@
     mode: '0755'
 
 - name: Add Tailscale GPG key
-  ansible.builtin.get_url:
-    url: https://pkgs.tailscale.com/stable/ubuntu/{{ ansible_distribution_release }}.noarmor.gpg
-    dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
-    mode: '0644'
+  ansible.builtin.shell: |
+    curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/jammy.noarmor.gpg | tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null
+  args:
+    creates: /usr/share/keyrings/tailscale-archive-keyring.gpg
 
 - name: Add Tailscale repository
-  ansible.builtin.apt_repository:
-    repo: deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu {{ ansible_distribution_release }} main
-    state: present
+  ansible.builtin.shell: |
+    curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/jammy.tailscale-keyring.list | tee /etc/apt/sources.list.d/tailscale.list >/dev/null
+  args:
+    creates: /etc/apt/sources.list.d/tailscale.list
 
 - name: Install Tailscale
   ansible.builtin.apt:
