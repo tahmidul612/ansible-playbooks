@@ -5,9 +5,14 @@
   register: kubelet_service_status
   failed_when: false
 
+- name: Get user home directory
+  ansible.builtin.shell: echo ~{{ ansible_user }}
+  register: user_home_dir
+  changed_when: false
+
 - name: Set kubeconfig path
   ansible.builtin.set_fact:
-    kubeconfig_path: "/root/.kube/config"
+    kubeconfig_path: "{{ user_home_dir.stdout }}/.kube/config"
 
 - name: Check if kubeconfig exists
   ansible.builtin.stat:
@@ -19,6 +24,7 @@
     kubectl get nodes --no-headers
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
   register: kubectl_nodes
   failed_when: false
   changed_when: false
@@ -29,6 +35,7 @@
     kubectl get node {{ inventory_hostname }} -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
   register: node_ready_status
   failed_when: false
   changed_when: false
@@ -39,6 +46,7 @@
     kubectl get pods -n kube-system --field-selector=status.phase!=Running --no-headers | wc -l
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
   register: unhealthy_system_pods
   failed_when: false
   changed_when: false
@@ -49,6 +57,7 @@
     kubectl get pods -n kube-system -l k8s-app=calico-node --field-selector=status.phase=Running --no-headers | wc -l
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
   register: calico_running_pods
   failed_when: false
   changed_when: false
@@ -59,6 +68,7 @@
     kubectl version --client --output=json
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
   register: kubectl_version
   failed_when: false
   changed_when: false

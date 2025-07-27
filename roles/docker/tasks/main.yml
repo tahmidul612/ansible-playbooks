@@ -180,3 +180,20 @@
     groups: docker
     append: true
   when: ansible_user != 'root'
+
+- name: Reset ssh connection to allow user group membership to take effect
+  ansible.builtin.meta: reset_connection
+  when: ansible_user != 'root'
+
+- name: Test Docker access for ansible_user
+  ansible.builtin.command: docker version
+  become_user: "{{ ansible_user }}"
+  register: docker_user_test
+  failed_when: false
+  changed_when: false
+  when: ansible_user != 'root'
+
+- name: Display Docker access status
+  ansible.builtin.debug:
+    msg: "Docker access for {{ ansible_user }}: {{ 'SUCCESS' if docker_user_test.rc == 0 else 'FAILED - may need session restart' }}"
+  when: ansible_user != 'root'

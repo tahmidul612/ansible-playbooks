@@ -44,9 +44,15 @@
   hosts: k8s_master
   become: true
   tasks:
+    - name: Get user home directory
+      ansible.builtin.shell: echo ~{{ ansible_user }}
+      register: user_home_dir
+      changed_when: false
+      tags: [always]
+    
     - name: Set kubeconfig path
       ansible.builtin.set_fact:
-        kubeconfig_path: "/root/.kube/config"
+        kubeconfig_path: "{{ user_home_dir.stdout }}/.kube/config"
       tags: [always]
     
     - name: Run cluster validation
@@ -65,6 +71,7 @@
         kubectl get pods -n kube-system
       environment:
         KUBECONFIG: "{{ kubeconfig_path }}"
+      become_user: "{{ ansible_user }}"
       register: cluster_info
       changed_when: false
       tags: [always]
