@@ -24,6 +24,7 @@ print_usage() {
     echo "  smoke-test       - Run smoke tests"
     echo "  install-dashboard - Install Kubernetes Dashboard (optional)"
     echo "  setup-dashboard-domain - Setup Dashboard with subdomain access"
+    echo "  get-token        - Get Kubernetes Dashboard admin token"
     echo "  reset            - Reset the cluster (requires confirmation)"
     echo "  help             - Show this help message"
     echo ""
@@ -155,6 +156,18 @@ case "$1" in
         echo -e "${GREEN}Setting up Dashboard with subdomain access...${NC}"
         domain_args=$(parse_domain_args "${@:2}")
         run_playbook "setup_dashboard_subdomain.yml" $domain_args
+        ;;
+        
+    get-token)
+        echo -e "${GREEN}Getting Kubernetes Dashboard admin token...${NC}"
+        echo ""
+        echo "🔑 Dashboard Admin Token:"
+        echo "----------------------------------------"
+        ansible k8s_master -i inventory/hosts.yml -m shell -a "kubectl --kubeconfig=/home/{{ ansible_user }}/.kube/config -n kubernetes-dashboard create token admin-user" -b --become-user="{{ ansible_user }}" 2>/dev/null | grep -v "docChain1" | grep -v "CHANGED" | grep -v "WARNING"
+        echo "----------------------------------------"
+        echo ""
+        echo "💡 Copy this token and paste it into the Dashboard login page"
+        echo "🌐 Access Dashboard at: https://aibuddy-k8s.tahmidul612.com (after DNS configuration)"
         ;;
         
     reset)
