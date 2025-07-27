@@ -2,7 +2,6 @@
 - name: Repair Kubernetes Cluster Components
   hosts: all
   become: true
-  gather_facts: true
   serial: 1
   
   vars:
@@ -93,4 +92,5 @@
   become: true
   tasks:
     - name: Final health check
-      ansible.builtin.include_tasks: health_check.yml
+      ansible.builtin.include_role:
+        name: cluster_health
