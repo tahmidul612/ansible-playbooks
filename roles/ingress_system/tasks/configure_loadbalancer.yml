@@ -1,0 +1,273 @@
+---
+# LoadBalancer Configuration for Nginx Ingress
+
+- name: Check if MetalLB is available
+  ansible.builtin.shell: |
+    kubectl get ipaddresspools --all-namespaces
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: metallb_check
+  failed_when: false
+  changed_when: false
+  when: enable_metallb_integration | default(true)
+
+- name: Set MetalLB availability fact
+  ansible.builtin.set_fact:
+    metallb_available: "{{ metallb_check.rc == 0 if enable_metallb_integration | default(true) else false }}"
+
+- name: Determine final ingress service type
+  ansible.builtin.set_fact:
+    final_ingress_service_type: |
+      {% if nginx_ingress_service_type == "LoadBalancer" and not metallb_available and enable_nodeport_fallback | default(true) %}
+      NodePort
+      {% else %}
+      {{ nginx_ingress_service_type }}
+      {% endif %}
+
+- name: Configure nginx ingress with LoadBalancer
+  ansible.builtin.shell: |
+    cat <<EOF | kubectl apply -f -
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: ingress-nginx-controller
+      namespace: ingress-nginx
+      labels:
+        app.kubernetes.io/name: ingress-nginx
+        app.kubernetes.io/part-of: ingress-nginx
+      annotations:
+    {% if enable_metallb_integration and metallb_available %}
+        metallb.universe.tf/address-pool: {{ metallb_ip_pool }}
+    {% endif %}
+    {% if loadbalancer_external_ips | length > 0 %}
+        metallb.universe.tf/allow-shared-ip: "true"
+    {% endif %}
+    spec:
+      type: {{ final_ingress_service_type }}
+    {% if final_ingress_service_type == "LoadBalancer" and loadbalancer_external_ips | length > 0 %}
+      loadBalancerIP: {{ loadbalancer_external_ips[0] }}
+      externalIPs:
+    {% for ip in loadbalancer_external_ips %}
+      - {{ ip }}
+    {% endfor %}
+    {% endif %}
+    {% if final_ingress_service_type == "NodePort" or final_ingress_service_type == "LoadBalancer" %}
+      ports:
+      - name: http
+        port: 80
+        protocol: TCP
+        targetPort: http
+    {% if final_ingress_service_type == "NodePort" %}
+        nodePort: {{ nginx_http_nodeport }}
+    {% endif %}
+      - name: https
+        port: 443
+        protocol: TCP
+        targetPort: https
+    {% if final_ingress_service_type == "NodePort" %}
+        nodePort: {{ nginx_https_nodeport }}
+    {% endif %}
+    {% endif %}
+      selector:
+        app.kubernetes.io/name: ingress-nginx
+        app.kubernetes.io/instance: ingress-nginx
+        app.kubernetes.io/component: controller
+    EOF
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: ingress_service_config
+  retries: 3
+  delay: 10
+
+- name: Wait for LoadBalancer external IP (if using LoadBalancer)
+  ansible.builtin.shell: |
+    echo "Waiting for LoadBalancer external IP..."
+    timeout 120 bash -c 'until kubectl get service ingress-nginx-controller -n ingress-nginx -o jsonpath="{.status.loadBalancer.ingress[0].ip}" | grep -E "^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$"; do sleep 5; done'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: loadbalancer_ip_wait
+  when: final_ingress_service_type == "LoadBalancer"
+  failed_when: false
+
+- name: Get ingress service details
+  ansible.builtin.shell: |
+    kubectl get service ingress-nginx-controller -n ingress-nginx -o wide
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: ingress_service_details
+  changed_when: false
+
+- name: Get external access information
+  ansible.builtin.shell: |
+    SERVICE_TYPE=$(kubectl get service ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.type}')
+    
+    if [ "$SERVICE_TYPE" = "LoadBalancer" ]; then
+      # LoadBalancer service
+      EXTERNAL_IP=$(kubectl get service ingress-nginx-controller -n ingress-nginx -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+      if [ -n "$EXTERNAL_IP" ] && [ "$EXTERNAL_IP" != "<pending>" ]; then
+        echo "EXTERNAL_IP=$EXTERNAL_IP"
+        echo "HTTP_URL=http://$EXTERNAL_IP"
+        echo "HTTPS_URL=https://$EXTERNAL_IP"
+        echo "ACCESS_METHOD=LoadBalancer"
+      else
+        echo "EXTERNAL_IP=<pending>"
+        echo "ACCESS_METHOD=LoadBalancer (pending)"
+      fi
+    elif [ "$SERVICE_TYPE" = "NodePort" ]; then
+      # NodePort service
+      HTTP_NODEPORT=$(kubectl get service ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.ports[?(@.name=="http")].nodePort}')
+      HTTPS_NODEPORT=$(kubectl get service ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.ports[?(@.name=="https")].nodePort}')
+      
+      # Get node external IP
+      NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="ExternalIP")].address}')
+      if [ -z "$NODE_IP" ]; then
+        NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+      fi
+      
+      echo "NODE_IP=$NODE_IP"
+      echo "HTTP_NODEPORT=$HTTP_NODEPORT"
+      echo "HTTPS_NODEPORT=$HTTPS_NODEPORT"
+      echo "HTTP_URL=http://$NODE_IP:$HTTP_NODEPORT"
+      echo "HTTPS_URL=https://$NODE_IP:$HTTPS_NODEPORT"
+      echo "ACCESS_METHOD=NodePort"
+    else
+      echo "ACCESS_METHOD=ClusterIP (internal only)"
+    fi
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: access_info
+  changed_when: false
+
+- name: Parse access information
+  ansible.builtin.set_fact:
+    external_ip: "{{ access_info.stdout | regex_search('EXTERNAL_IP=([^\\n]+)', '\\1') | first | default('') }}"
+    node_ip: "{{ access_info.stdout | regex_search('NODE_IP=([^\\n]+)', '\\1') | first | default('') }}"
+    http_nodeport: "{{ access_info.stdout | regex_search('HTTP_NODEPORT=([^\\n]+)', '\\1') | first | default('') }}"
+    https_nodeport: "{{ access_info.stdout | regex_search('HTTPS_NODEPORT=([^\\n]+)', '\\1') | first | default('') }}"
+    http_url: "{{ access_info.stdout | regex_search('HTTP_URL=([^\\n]+)', '\\1') | first | default('') }}"
+    https_url: "{{ access_info.stdout | regex_search('HTTPS_URL=([^\\n]+)', '\\1') | first | default('') }}"
+    access_method: "{{ access_info.stdout | regex_search('ACCESS_METHOD=([^\\n]+)', '\\1') | first | default('') }}"
+
+- name: Enable port forwarding fallback (if configured)
+  ansible.builtin.include_role:
+    name: port_forwarding
+  vars:
+    port_forwards:
+      - name: "nginx-ingress-http"
+        external_port: 80
+        internal_port: "{{ http_nodeport }}"
+        protocol: "tcp"
+        description: "HTTP traffic to nginx ingress"
+      - name: "nginx-ingress-https"
+        external_port: 443
+        internal_port: "{{ https_nodeport }}"
+        protocol: "tcp"
+        description: "HTTPS traffic to nginx ingress"
+  when: 
+    - enable_port_forwarding_fallback | default(false)
+    - final_ingress_service_type == "NodePort"
+    - http_nodeport != ""
+    - https_nodeport != ""
+
+- name: Save LoadBalancer configuration
+  ansible.builtin.copy:
+    dest: "{{ ingress_config_dir }}/loadbalancer-config.txt"
+    content: |
+      Nginx Ingress LoadBalancer Configuration
+      =======================================
+      
+      Configuration Date: {{ ansible_date_time.iso8601 }}
+      
+      Service Configuration:
+      - Service Type: {{ final_ingress_service_type }}
+      - Original Requested Type: {{ nginx_ingress_service_type }}
+      - MetalLB Available: {{ 'Yes' if metallb_available else 'No' }}
+      - MetalLB Integration: {{ 'Enabled' if enable_metallb_integration else 'Disabled' }}
+      
+      {% if final_ingress_service_type == "LoadBalancer" %}
+      LoadBalancer Details:
+      - External IP: {{ external_ip if external_ip != '' else '<pending>' }}
+      - MetalLB Pool: {{ metallb_ip_pool if enable_metallb_integration else 'N/A' }}
+      {% if loadbalancer_external_ips | length > 0 %}
+      - Static IPs: {{ loadbalancer_external_ips | join(', ') }}
+      {% endif %}
+      {% endif %}
+      
+      {% if final_ingress_service_type == "NodePort" %}
+      NodePort Details:
+      - Node IP: {{ node_ip }}
+      - HTTP NodePort: {{ http_nodeport }}
+      - HTTPS NodePort: {{ https_nodeport }}
+      {% endif %}
+      
+      Access Information:
+      - Access Method: {{ access_method }}
+      {% if http_url != '' %}
+      - HTTP URL: {{ http_url }}
+      {% endif %}
+      {% if https_url != '' %}
+      - HTTPS URL: {{ https_url }}
+      {% endif %}
+      
+      Fallback Configuration:
+      - NodePort Fallback: {{ 'Enabled' if enable_nodeport_fallback else 'Disabled' }}
+      - Port Forwarding Fallback: {{ 'Enabled' if enable_port_forwarding_fallback else 'Disabled' }}
+      
+      Service Details:
+      {{ ingress_service_details.stdout }}
+      
+      DNS Configuration:
+      For external access, configure your DNS records:
+      
+      {% if final_ingress_service_type == "LoadBalancer" and external_ip != '' and external_ip != '<pending>' %}
+      # For LoadBalancer with external IP
+      A     yourdomain.com           {{ external_ip }}
+      A     *.yourdomain.com         {{ external_ip }}
+      {% elif final_ingress_service_type == "NodePort" and node_ip != '' %}
+      # For NodePort access
+      A     yourdomain.com           {{ node_ip }}
+      A     *.yourdomain.com         {{ node_ip }}
+      
+      Note: When using NodePort, include port numbers in URLs:
+      - HTTP: http://yourdomain.com:{{ http_nodeport }}
+      - HTTPS: https://yourdomain.com:{{ https_nodeport }}
+      {% endif %}
+      
+      Troubleshooting:
+      # Check service status
+      kubectl get service ingress-nginx-controller -n ingress-nginx
+      
+      # Check MetalLB (if used)
+      kubectl get ipaddresspools --all-namespaces
+      kubectl logs -n metallb-system -l app=metallb
+      
+      # Check ingress controller logs
+      kubectl logs -n ingress-nginx -l app.kubernetes.io/name=ingress-nginx
+      
+      # Test connectivity
+      {% if http_url != '' %}
+      curl -I {{ http_url }}
+      {% endif %}
+      {% if https_url != '' %}
+      curl -I -k {{ https_url }}
+      {% endif %}
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+  when: save_configuration_files | default(true)
+
+- name: Display LoadBalancer configuration
+  ansible.builtin.debug:
+    msg:
+      - "Nginx Ingress LoadBalancer configuration completed!"
+      - "Service Type: {{ final_ingress_service_type }}"
+      - "{% if final_ingress_service_type == 'LoadBalancer' %}External IP: {{ external_ip if external_ip != '' else '<pending>' }}{% endif %}"
+      - "{% if final_ingress_service_type == 'NodePort' %}Node Access: {{ node_ip }}:{{ http_nodeport }}/{{ https_nodeport }}{% endif %}"
+      - "Access Method: {{ access_method }}"
+      - "{% if http_url != '' %}HTTP: {{ http_url }}{% endif %}"
+      - "{% if https_url != '' %}HTTPS: {{ https_url }}{% endif %}"

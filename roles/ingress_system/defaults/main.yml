@@ -3,14 +3,24 @@
 
 # Nginx Ingress Controller Settings
 nginx_ingress_version: "1.8.4"
-nginx_ingress_host_network: true
+nginx_ingress_service_type: "LoadBalancer"  # LoadBalancer, NodePort, or ClusterIP
+nginx_ingress_host_network: false  # Set to false when using LoadBalancer
 nginx_ingress_node_selector_enabled: false
 ingress_target_node: "master"  # master or worker
 ingress_target_node_name: ""  # specific node name if needed
 
-# NodePort settings (when host network is disabled)
+# LoadBalancer settings (when service type is LoadBalancer)
+enable_metallb_integration: true
+metallb_ip_pool: "default"  # MetalLB IP pool to use
+loadbalancer_external_ips: []  # Static external IPs for LoadBalancer
+
+# NodePort settings (when service type is NodePort or host network is disabled)
 nginx_http_nodeport: "32555"
 nginx_https_nodeport: "30783"
+
+# Fallback configuration
+enable_nodeport_fallback: true  # Enable NodePort if LoadBalancer fails
+enable_port_forwarding_fallback: false  # Enable port forwarding if LoadBalancer fails
 
 # cert-manager Settings
 enable_cert_manager: true
