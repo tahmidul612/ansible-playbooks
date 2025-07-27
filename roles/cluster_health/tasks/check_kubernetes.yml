@@ -30,16 +30,43 @@
   changed_when: false
   when: k8s_master | default(false)
 
-- name: Check kubelet node status
+- name: Get actual hostname for node check
+  ansible.builtin.command: hostname
+  register: actual_hostname
+  changed_when: false
+
+- name: Check kubelet node status (master node)
   ansible.builtin.shell: |
-    kubectl get node {{ inventory_hostname }} -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+    kubectl get node {{ actual_hostname.stdout }} -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
   become_user: "{{ ansible_user }}"
   register: node_ready_status
   failed_when: false
   changed_when: false
-  when: kubeconfig_stat.stat.exists
+  when: k8s_master | default(false) and kubeconfig_stat.stat.exists
+
+- name: Check all nodes status (from master)
+  ansible.builtin.shell: |
+    kubectl get nodes --no-headers | awk '{print $2}' | grep -c '^Ready$'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: ready_nodes_count
+  failed_when: false
+  changed_when: false
+  when: k8s_master | default(false) and kubeconfig_stat.stat.exists
+
+- name: Get total nodes count (from master)
+  ansible.builtin.shell: |
+    kubectl get nodes --no-headers | wc -l
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: total_nodes_count
+  failed_when: false
+  changed_when: false
+  when: k8s_master | default(false) and kubeconfig_stat.stat.exists
 
 - name: Check system pods (master node)
   ansible.builtin.shell: |
@@ -79,21 +106,23 @@
     kubernetes_health_result:
       kubelet_active: "{{ kubelet_service_status.status is defined and kubelet_service_status.status.ActiveState == 'active' }}"
       kubelet_enabled: "{{ kubelet_service_status.status is defined and kubelet_service_status.status.UnitFileState == 'enabled' }}"
-      kubeconfig_exists: "{{ kubeconfig_stat.stat.exists }}"
+      kubeconfig_exists: "{{ kubeconfig_stat.stat.exists if k8s_master | default(false) else 'N/A (worker node)' }}"
       cluster_accessible: "{{ kubectl_nodes.rc == 0 if k8s_master | default(false) and kubectl_nodes is defined else true }}"
-      node_ready: "{{ node_ready_status.stdout == 'True' if kubeconfig_stat.stat.exists and node_ready_status is defined else false }}"
+      node_ready: "{{ (ready_nodes_count.stdout | int) == (total_nodes_count.stdout | int) if k8s_master | default(false) and ready_nodes_count is defined and total_nodes_count is defined else true }}"
       system_pods_healthy: "{{ unhealthy_system_pods.stdout | int == 0 if k8s_master | default(false) and unhealthy_system_pods is defined else true }}"
       cni_pods_running: "{{ calico_running_pods.stdout | int > 0 if k8s_master | default(false) and calico_running_pods is defined else true }}"
-      node_count: "{{ kubectl_nodes.stdout_lines | length if k8s_master | default(false) and kubectl_nodes is defined and kubectl_nodes.rc == 0 else 'N/A' }}"
+      node_count: "{{ total_nodes_count.stdout if k8s_master | default(false) and total_nodes_count is defined else 'N/A' }}"
+      ready_node_count: "{{ ready_nodes_count.stdout if k8s_master | default(false) and ready_nodes_count is defined else 'N/A' }}"
 
 - name: Determine overall Kubernetes health
   ansible.builtin.set_fact:
     kubernetes_overall_healthy: "{{
       kubernetes_health_result.kubelet_active and
-      kubernetes_health_result.kubeconfig_exists and
+      (kubernetes_health_result.kubeconfig_exists if k8s_master | default(false) else true) and
       kubernetes_health_result.cluster_accessible and
       kubernetes_health_result.node_ready and
-      kubernetes_health_result.system_pods_healthy}}"
+      kubernetes_health_result.system_pods_healthy and
+      kubernetes_health_result.cni_pods_running }}"
 
 - name: Update health results - Kubernetes
   ansible.builtin.set_fact:
@@ -106,8 +135,7 @@
       - "  Kubelet Active: {{ kubernetes_health_result.kubelet_active }}"
       - "  Kubeconfig Exists: {{ kubernetes_health_result.kubeconfig_exists }}"
       - "  Cluster Accessible: {{ kubernetes_health_result.cluster_accessible }}"
-      - "  Node Ready: {{ kubernetes_health_result.node_ready }}"
+      - "  Nodes Ready: {{ kubernetes_health_result.ready_node_count }}/{{ kubernetes_health_result.node_count if kubernetes_health_result.node_count != 'N/A' else 'N/A' }}"
       - "  System Pods Healthy: {{ kubernetes_health_result.system_pods_healthy }}"
       - "  CNI Pods Running: {{ kubernetes_health_result.cni_pods_running }}"
       - "  Overall Healthy: {{ kubernetes_overall_healthy }}"
-  when: not kubernetes_overall_healthy
