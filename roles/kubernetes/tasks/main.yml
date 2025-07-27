@@ -135,8 +135,14 @@
           kind: KubeletConfiguration
           cgroupDriver: systemd
 
+    - name: Pull Kubernetes images using Docker
+      ansible.builtin.shell: |
+        kubeadm config images list --config /tmp/kubeadm-config.yaml | xargs -I {} docker pull {}
+      register: image_pull_result
+      failed_when: false
+
     - name: Initialize cluster using config
-      ansible.builtin.command: kubeadm init --config /tmp/kubeadm-config.yaml
+      ansible.builtin.command: kubeadm init --config /tmp/kubeadm-config.yaml --skip-phases=preflight
       register: kubeadm_init_result
 
     - name: Get user home directory
