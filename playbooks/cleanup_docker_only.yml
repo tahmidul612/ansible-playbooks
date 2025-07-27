@@ -1,0 +1,56 @@
+---
+- name: Manual Docker Cleanup - Uninstall Docker Completely
+  hosts: all
+  become: true
+  gather_facts: true
+  
+  vars:
+    confirm_docker_cleanup: false
+  
+  pre_tasks:
+    - name: Confirm Docker cleanup operation
+      ansible.builtin.fail:
+        msg: "Docker cleanup cancelled. Set confirm_docker_cleanup=true to proceed with complete Docker removal."
+      when: not confirm_docker_cleanup
+    
+    - name: Display cleanup warning
+      ansible.builtin.debug:
+        msg:
+          - "WARNING: This will completely remove Docker and all its data!"
+          - "- All Docker containers will be removed"
+          - "- All Docker images will be removed" 
+          - "- All Docker volumes will be removed"
+          - "- All Docker networks will be removed"
+          - "- Docker packages will be uninstalled"
+          - "- Docker configuration will be deleted"
+          - "Host: {{ inventory_hostname }}"
+
+  tasks:
+    - name: Initialize cleanup results
+      ansible.builtin.set_fact:
+        cleanup_results: {}
+
+    - name: Run Docker cleanup
+      ansible.builtin.include_tasks: ../roles/cluster_cleanup/tasks/cleanup_docker.yml
+
+    - name: Display cleanup results
+      ansible.builtin.debug:
+        msg:
+          - "Docker cleanup completed on {{ inventory_hostname }}"
+          - "Results: {{ cleanup_results.docker }}"
+
+- name: Display final cleanup summary
+  hosts: localhost
+  gather_facts: false
+  
+  tasks:
+    - name: Collect all cleanup results
+      ansible.builtin.set_fact:
+        all_cleanup_results: "{{ groups['all'] | map('extract', hostvars, 'cleanup_results') | list }}"
+    
+    - name: Show final summary
+      ansible.builtin.debug:
+        msg:
+          - "Docker cleanup completed on all hosts"
+          - "Total hosts processed: {{ groups['all'] | length }}"
+          - "Detailed results available in cleanup_results variable on each host"
