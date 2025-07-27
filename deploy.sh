@@ -90,7 +90,7 @@ parse_domain_args() {
                 shift 2
                 ;;
             --staging-certs)
-                extra_vars="$extra_vars letsencrypt_issuer=letsencrypt-staging"
+                extra_vars="$extra_vars -e letsencrypt_issuer=letsencrypt-staging"
                 shift
                 ;;
             *)
