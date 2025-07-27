@@ -109,11 +109,23 @@
     - not (tailscale_authenticated | default(false))
     - tailscale_authkey is not defined or tailscale_authkey | length == 0
 
-- name: Connect to Tailscale if not authenticated
+- name: Connect to Tailscale if not authenticated (master node)
+  ansible.builtin.shell: |
+    timeout 20 tailscale up --auth-key={{ tailscale_authkey }} --accept-routes --advertise-tags=tag:k8s-master 2>&1 || echo "Command timed out or failed"
+  become: true
+  when: 
+    - not (tailscale_authenticated | default(false))
+    - k8s_master | default(false)
+  register: tailscale_up_result
+  failed_when: false
+
+- name: Connect to Tailscale if not authenticated (worker node)
   ansible.builtin.shell: |
     timeout 20 tailscale up --auth-key={{ tailscale_authkey }} --accept-routes 2>&1 || echo "Command timed out or failed"
   become: true
-  when: not (tailscale_authenticated | default(false))
+  when: 
+    - not (tailscale_authenticated | default(false))
+    - not (k8s_master | default(false))
   register: tailscale_up_result
   failed_when: false
 
