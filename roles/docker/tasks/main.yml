@@ -25,7 +25,10 @@
         cleanup_helm: false
         cleanup_dashboard: false
         cleanup_ingress_system: false
-  when: not (health_results.docker.healthy | default(false))
+  when: 
+    - not (health_results.docker.healthy | default(false))
+    - health_results.docker.details is defined
+    - (health_results.docker.details.service_active is defined or health_results.docker.details.cri_service_active is defined)
 
 - name: Install Docker dependencies
   ansible.builtin.apt:

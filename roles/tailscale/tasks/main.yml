@@ -27,6 +27,7 @@
         cleanup_ingress_system: false
   when: 
     - not (health_results.tailscale.healthy | default(false))
+    - health_results.tailscale.details is defined
     - health_results.tailscale.details.installed | default(false)
 
 - name: Install Tailscale dependencies
