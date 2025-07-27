@@ -1,0 +1,200 @@
+---
+# Port Forwarding Validation
+
+- name: Check if ports are listening
+  ansible.builtin.shell: |
+    echo "=== Checking listening ports ==="
+    {% for forward in final_port_forwards %}
+    echo "Checking {{ forward.name }} ({{ forward.external_port }}/{{ forward.protocol }})..."
+    if netstat -tuln | grep ":{{ forward.external_port }} " >/dev/null; then
+      echo "  ✓ Port {{ forward.external_port }}/{{ forward.protocol }} is listening"
+    else
+      echo "  ✗ Port {{ forward.external_port }}/{{ forward.protocol }} is not listening"
+    fi
+    {% endfor %}
+  register: port_listening_check
+  changed_when: false
+
+- name: Check iptables rules (if using iptables method)
+  ansible.builtin.shell: |
+    echo "=== IPTables NAT Rules ==="
+    iptables -t nat -L PREROUTING -n --line-numbers | grep -E "({{ final_port_forwards | map(attribute='external_port') | join('|') }})" || echo "No matching PREROUTING rules found"
+    echo ""
+    echo "=== IPTables FORWARD Rules ==="
+    iptables -L FORWARD -n --line-numbers | grep -E "({{ final_port_forwards | map(attribute='internal_port') | join('|') }})" || echo "No matching FORWARD rules found"
+  register: iptables_rules_check
+  changed_when: false
+  when: forwarding_method == "iptables"
+
+- name: Check systemd services status
+  ansible.builtin.shell: |
+    echo "=== Service Status ==="
+    {% if forwarding_method == "iptables" %}
+    echo "--- Network Restore Service ---"
+    systemctl is-active network-restore.service 2>/dev/null || echo "inactive"
+    echo "--- Port Forwarding Service ---"
+    systemctl is-active port-forwarding.service 2>/dev/null || echo "inactive"
+    {% elif forwarding_method == "socat" %}
+    {% for forward in final_port_forwards %}
+    echo "--- socat-{{ forward.name }}.service ---"
+    systemctl is-active socat-{{ forward.name }}.service 2>/dev/null || echo "inactive"
+    {% endfor %}
+    {% endif %}
+  register: services_status_check
+  changed_when: false
+  when: create_systemd_services | default(true)
+
+- name: Test connectivity (if enabled)
+  ansible.builtin.shell: |
+    echo "=== Connectivity Test ==="
+    {% for forward in final_port_forwards %}
+    echo "Testing {{ forward.name }} ({{ forward.external_port }}/{{ forward.protocol }})..."
+    
+    # Test local connectivity
+    if nc -z{% if forward.protocol == 'udp' %}u{% endif %} localhost {{ forward.external_port }} 2>/dev/null; then
+      echo "  ✓ Local connectivity to {{ forward.external_port }}/{{ forward.protocol }} successful"
+    else
+      echo "  ✗ Local connectivity to {{ forward.external_port }}/{{ forward.protocol }} failed"
+    fi
+    
+    # Test external IP connectivity
+    if nc -z{% if forward.protocol == 'udp' %}u{% endif %} {{ external_ip.stdout }} {{ forward.external_port }} 2>/dev/null; then
+      echo "  ✓ External connectivity to {{ external_ip.stdout }}:{{ forward.external_port }}/{{ forward.protocol }} successful"
+    else
+      echo "  ✗ External connectivity to {{ external_ip.stdout }}:{{ forward.external_port }}/{{ forward.protocol }} failed"
+    fi
+    {% endfor %}
+  register: connectivity_test
+  changed_when: false
+  when: test_connectivity | default(false)
+
+- name: Check firewall status
+  ansible.builtin.shell: |
+    echo "=== Firewall Status ==="
+    {% if final_firewall_tool == "ufw" %}
+    echo "--- UFW Status ---"
+    ufw status verbose | grep -E "({{ final_port_forwards | map(attribute='external_port') | join('|') }})" || echo "No UFW rules found for configured ports"
+    {% elif final_firewall_tool == "firewalld" %}
+    echo "--- Firewalld Status ---"
+    firewall-cmd --list-ports | grep -E "({{ final_port_forwards | map(attribute='external_port') | join('|') }})" || echo "No firewalld rules found for configured ports"
+    {% elif final_firewall_tool == "iptables" %}
+    echo "--- IPTables INPUT Rules ---"
+    iptables -L INPUT -n --line-numbers | grep -E "({{ final_port_forwards | map(attribute='external_port') | join('|') }})" || echo "No INPUT rules found for configured ports"
+    {% endif %}
+  register: firewall_status_check
+  changed_when: false
+  when: manage_firewall | default(true)
+
+- name: Save validation report
+  ansible.builtin.copy:
+    dest: "{{ forwarding_config_dir }}/validation-report.txt"
+    content: |
+      Port Forwarding Validation Report
+      ================================
+      
+      Validation Date: {{ ansible_date_time.iso8601 }}
+      Forwarding Method: {{ forwarding_method }}
+      External Interface: {{ final_external_interface }}
+      External IP: {{ external_ip.stdout }}
+      
+      Port Listening Status:
+      {{ port_listening_check.stdout }}
+      
+      {% if forwarding_method == "iptables" %}
+      IPTables Rules Status:
+      {{ iptables_rules_check.stdout }}
+      {% endif %}
+      
+      {% if create_systemd_services | default(true) %}
+      Service Status:
+      {{ services_status_check.stdout }}
+      {% endif %}
+      
+      {% if test_connectivity | default(false) %}
+      Connectivity Test Results:
+      {{ connectivity_test.stdout }}
+      {% endif %}
+      
+      {% if manage_firewall | default(true) %}
+      Firewall Status:
+      {{ firewall_status_check.stdout }}
+      {% endif %}
+      
+      Configuration Summary:
+      {% for forward in final_port_forwards %}
+      
+      {{ forward.name }}:
+      - External Port: {{ forward.external_port }}/{{ forward.protocol }}
+      - Internal Port: {{ forward.internal_port }}/{{ forward.protocol }}  
+      - Description: {{ forward.description | default('') }}
+      - Status: {% if forwarding_method == "iptables" %}IPTables{% else %}Socat{% endif %} forwarding
+      {% endfor %}
+      
+      Troubleshooting Commands:
+      
+      # Check listening ports
+      netstat -tuln | grep -E "({{ final_port_forwards | map(attribute='external_port') | join('|') }})"
+      
+      # Test connectivity
+      {% for forward in final_port_forwards %}
+      nc -zv {{ external_ip.stdout }} {{ forward.external_port }}  # {{ forward.name }}
+      {% endfor %}
+      
+      {% if forwarding_method == "iptables" %}
+      # Check iptables rules
+      iptables -t nat -L PREROUTING -n -v
+      iptables -L FORWARD -n -v
+      
+      # Monitor traffic
+      {% for forward in final_port_forwards %}
+      tcpdump -i {{ final_external_interface }} port {{ forward.external_port }}  # {{ forward.name }}
+      {% endfor %}
+      {% elif forwarding_method == "socat" %}
+      # Check socat services
+      {% for forward in final_port_forwards %}
+      systemctl status socat-{{ forward.name }}.service
+      journalctl -u socat-{{ forward.name }}.service --since "1 hour ago"
+      {% endfor %}
+      {% endif %}
+      
+      # Check firewall
+      {% if final_firewall_tool == "ufw" %}
+      ufw status verbose
+      {% elif final_firewall_tool == "firewalld" %}
+      firewall-cmd --list-all
+      {% elif final_firewall_tool == "iptables" %}
+      iptables -L INPUT -n -v
+      {% endif %}
+      
+      Next Steps:
+      1. Verify external connectivity from outside the network
+      2. Update DNS records to point to {{ external_ip.stdout }}
+      3. Test applications using the forwarded ports
+      4. Monitor logs for any connection issues
+      
+      Management Scripts:
+      - Main management: {{ forwarding_config_dir }}/manage-port-forwarding.sh
+      {% if forwarding_method == "socat" %}
+      - Socat management: {{ forwarding_config_dir }}/manage-socat-forwarding.sh
+      {% endif %}
+      {% if forwarding_method == "iptables" %}
+      - IPTables cleanup: {{ forwarding_config_dir }}/cleanup-port-forwarding.sh
+      {% endif %}
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+  when: save_forwarding_config | default(true)
+
+- name: Display validation summary
+  ansible.builtin.debug:
+    msg:
+      - "Port forwarding validation completed!"
+      - "Method: {{ forwarding_method }}"
+      - "External IP: {{ external_ip.stdout }}"
+      - "Configured forwards: {{ final_port_forwards | length }}"
+      - ""
+      - "Quick test commands:"
+      - "{% for forward in final_port_forwards %}nc -zv {{ external_ip.stdout }} {{ forward.external_port }}  # {{ forward.name }}{% endfor %}"
+      - ""
+      - "Management: {{ forwarding_config_dir }}/manage-port-forwarding.sh"
+      - "Full report: {{ forwarding_config_dir }}/validation-report.txt"

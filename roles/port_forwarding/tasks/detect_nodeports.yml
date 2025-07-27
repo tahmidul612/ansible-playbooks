@@ -1,0 +1,160 @@
+---
+# NodePort Auto-Detection
+
+- name: Detect external network interface
+  ansible.builtin.shell: |
+    ip route | grep default | awk '{print $5}' | head -1
+  register: detected_interface
+  changed_when: false
+  when: external_interface == ""
+
+- name: Set external interface
+  ansible.builtin.set_fact:
+    final_external_interface: "{{ external_interface if external_interface != '' else detected_interface.stdout }}"
+
+- name: Get current IP address
+  ansible.builtin.shell: |
+    ip addr show {{ final_external_interface }} | grep 'inet ' | awk '{print $2}' | cut -d/ -f1 | head -1
+  register: external_ip
+  changed_when: false
+
+- name: Detect nginx ingress NodePorts
+  ansible.builtin.shell: |
+    # Try to find nginx ingress controller service
+    NGINX_SVC=$(kubectl get services --all-namespaces | grep -E '(ingress-nginx|nginx-ingress)' | grep NodePort | head -1)
+    if [ -n "$NGINX_SVC" ]; then
+      echo "Found nginx service: $NGINX_SVC"
+      # Extract HTTP port
+      HTTP_PORT=$(echo "$NGINX_SVC" | grep -o '80:[0-9]*' | cut -d: -f2 | cut -d/ -f1)
+      # Extract HTTPS port  
+      HTTPS_PORT=$(echo "$NGINX_SVC" | grep -o '443:[0-9]*' | cut -d: -f2 | cut -d/ -f1)
+      echo "HTTP_PORT=$HTTP_PORT"
+      echo "HTTPS_PORT=$HTTPS_PORT"
+    else
+      echo "No nginx ingress service found"
+    fi
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: nginx_detection
+  changed_when: false
+  failed_when: false
+  when: detect_nginx_ingress | default(true)
+
+- name: Parse nginx ingress ports
+  ansible.builtin.set_fact:
+    detected_nginx_http: "{{ nginx_detection.stdout | regex_search('HTTP_PORT=([0-9]+)', '\\1') | first | default('') }}"
+    detected_nginx_https: "{{ nginx_detection.stdout | regex_search('HTTPS_PORT=([0-9]+)', '\\1') | first | default('') }}"
+  when: detect_nginx_ingress | default(true) and nginx_detection.stdout is defined
+
+- name: Detect LoadBalancer services waiting for external IP
+  ansible.builtin.shell: |
+    echo "=== LoadBalancer Services Pending ==="
+    kubectl get services --all-namespaces --field-selector spec.type=LoadBalancer -o wide | grep '<pending>' | while read line; do
+      NAMESPACE=$(echo "$line" | awk '{print $1}')
+      SERVICE=$(echo "$line" | awk '{print $2}')
+      PORTS=$(echo "$line" | awk '{print $6}')
+      echo "Service: $NAMESPACE/$SERVICE"
+      echo "Ports: $PORTS"
+      
+      # Get detailed port information
+      kubectl get service "$SERVICE" -n "$NAMESPACE" -o jsonpath='{range .spec.ports[*]}{.port}:{.nodePort}{" "}{end}' | tr ' ' '\n' | grep -v '^$'
+    done
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: loadbalancer_detection
+  changed_when: false
+  failed_when: false
+  when: detect_loadbalancer_services | default(true)
+
+- name: Build auto-detected port forwards list
+  ansible.builtin.set_fact:
+    auto_detected_forwards: |
+      {% set forwards = [] %}
+      {% if detected_nginx_http != '' %}
+      {% set _ = forwards.append({
+        'name': 'nginx-ingress-http',
+        'external_port': 80,
+        'internal_port': detected_nginx_http | int,
+        'protocol': 'tcp',
+        'description': 'Auto-detected nginx ingress HTTP'
+      }) %}
+      {% endif %}
+      {% if detected_nginx_https != '' %}
+      {% set _ = forwards.append({
+        'name': 'nginx-ingress-https', 
+        'external_port': 443,
+        'internal_port': detected_nginx_https | int,
+        'protocol': 'tcp',
+        'description': 'Auto-detected nginx ingress HTTPS'
+      }) %}
+      {% endif %}
+      {{ forwards }}
+
+- name: Combine configured and auto-detected port forwards
+  ansible.builtin.set_fact:
+    final_port_forwards: "{{ port_forwards + (auto_detected_forwards | default([])) }}"
+
+- name: Remove duplicate port forwards
+  ansible.builtin.set_fact:
+    final_port_forwards: |
+      {% set unique_forwards = [] %}
+      {% set seen_ports = [] %}
+      {% for forward in final_port_forwards %}
+      {% if forward.external_port not in seen_ports %}
+      {% set _ = unique_forwards.append(forward) %}
+      {% set _ = seen_ports.append(forward.external_port) %}
+      {% endif %}
+      {% endfor %}
+      {{ unique_forwards }}
+
+- name: Save detection results
+  ansible.builtin.copy:
+    dest: "{{ forwarding_config_dir }}/detection-results.txt"
+    content: |
+      Port Forwarding Detection Results
+      ================================
+      
+      Detection Date: {{ ansible_date_time.iso8601 }}
+      
+      Network Configuration:
+      - External Interface: {{ final_external_interface }}
+      - External IP: {{ external_ip.stdout }}
+      
+      Nginx Ingress Detection:
+      {{ nginx_detection.stdout if nginx_detection.stdout is defined else 'No nginx ingress detected' }}
+      
+      LoadBalancer Services:
+      {{ loadbalancer_detection.stdout if loadbalancer_detection.stdout is defined else 'No pending LoadBalancer services' }}
+      
+      Final Port Forward Configuration:
+      {% for forward in final_port_forwards %}
+      - {{ forward.name }}: {{ forward.external_port }} -> {{ forward.internal_port }} ({{ forward.protocol }})
+        Description: {{ forward.description | default('') }}
+      {% endfor %}
+      
+      Manual Configuration:
+      If auto-detection is incorrect, update the port_forwards variable:
+      port_forwards:
+      {% for forward in final_port_forwards %}
+        - name: "{{ forward.name }}"
+          external_port: {{ forward.external_port }}
+          internal_port: {{ forward.internal_port }}
+          protocol: "{{ forward.protocol }}"
+          description: "{{ forward.description | default('') }}"
+      {% endfor %}
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+  when: save_forwarding_config | default(true)
+
+- name: Display detection results
+  ansible.builtin.debug:
+    msg:
+      - "Port forwarding detection completed"
+      - "External Interface: {{ final_external_interface }}"
+      - "External IP: {{ external_ip.stdout }}"
+      - "Port forwards configured: {{ final_port_forwards | length }}"
+      - "{% for forward in final_port_forwards %}{{ forward.external_port }} -> {{ forward.internal_port }} ({{ forward.name }}){% endfor %}"
+  when: debug_port_forwarding | default(false)

@@ -1,0 +1,172 @@
+---
+# Firewall Configuration
+
+- name: Detect firewall system
+  ansible.builtin.shell: |
+    if systemctl is-active --quiet ufw 2>/dev/null; then
+      echo "ufw"
+    elif systemctl is-active --quiet firewalld 2>/dev/null; then
+      echo "firewalld"
+    elif iptables -L >/dev/null 2>&1; then
+      echo "iptables"
+    else
+      echo "none"
+    fi
+  register: detected_firewall
+  changed_when: false
+
+- name: Set firewall tool
+  ansible.builtin.set_fact:
+    final_firewall_tool: "{{ firewall_tool if firewall_tool != 'auto' else detected_firewall.stdout }}"
+
+- name: Configure UFW firewall rules
+  block:
+    - name: Enable UFW
+      ansible.builtin.ufw:
+        state: enabled
+        policy: deny
+        direction: incoming
+
+    - name: Allow SSH
+      ansible.builtin.ufw:
+        rule: allow
+        port: "22"
+        proto: tcp
+
+    - name: Allow port forwards through UFW
+      ansible.builtin.ufw:
+        rule: allow
+        port: "{{ item.external_port }}"
+        proto: "{{ item.protocol }}"
+        comment: "{{ item.name }}: {{ item.description | default('Port forward') }}"
+      loop: "{{ final_port_forwards }}"
+      loop_control:
+        label: "{{ item.name }}: {{ item.external_port }}/{{ item.protocol }}"
+
+  when: final_firewall_tool == "ufw" and not dry_run_mode | default(false)
+
+- name: Configure firewalld rules
+  block:
+    - name: Start and enable firewalld
+      ansible.builtin.systemd:
+        name: firewalld
+        state: started
+        enabled: true
+
+    - name: Allow port forwards through firewalld
+      ansible.posix.firewalld:
+        port: "{{ item.external_port }}/{{ item.protocol }}"
+        permanent: true
+        state: enabled
+        immediate: true
+      loop: "{{ final_port_forwards }}"
+      loop_control:
+        label: "{{ item.name }}: {{ item.external_port }}/{{ item.protocol }}"
+
+    - name: Enable masquerading for port forwarding
+      ansible.posix.firewalld:
+        masquerade: true
+        state: enabled
+        permanent: true
+        immediate: true
+      when: enable_masquerading | default(true)
+
+  when: final_firewall_tool == "firewalld" and not dry_run_mode | default(false)
+
+- name: Configure iptables rules directly
+  block:
+    - name: Allow port forwards through iptables
+      ansible.builtin.iptables:
+        action: insert
+        chain: INPUT
+        protocol: "{{ item.protocol }}"
+        destination_port: "{{ item.external_port }}"
+        jump: ACCEPT
+        comment: "{{ item.name }}"
+      loop: "{{ final_port_forwards }}"
+      loop_control:
+        label: "{{ item.name }}: {{ item.external_port }}/{{ item.protocol }}"
+
+    - name: Save iptables rules
+      ansible.builtin.shell: |
+        if command -v iptables-save >/dev/null; then
+          iptables-save > /etc/iptables/rules.v4
+        elif command -v netfilter-persistent >/dev/null; then
+          netfilter-persistent save
+        fi
+      failed_when: false
+
+  when: final_firewall_tool == "iptables" and not dry_run_mode | default(false)
+
+- name: Save firewall configuration
+  ansible.builtin.copy:
+    dest: "{{ forwarding_config_dir }}/firewall-config.txt"
+    content: |
+      Firewall Configuration for Port Forwarding
+      ==========================================
+      
+      Configuration Date: {{ ansible_date_time.iso8601 }}
+      Firewall Tool: {{ final_firewall_tool }}
+      
+      Configured Rules:
+      {% for forward in final_port_forwards %}
+      - {{ forward.name }}: Allow {{ forward.external_port }}/{{ forward.protocol }}
+        Description: {{ forward.description | default('Port forward') }}
+      {% endfor %}
+      
+      Manual Commands:
+      {% if final_firewall_tool == "ufw" %}
+      # UFW Commands
+      {% for forward in final_port_forwards %}
+      sudo ufw allow {{ forward.external_port }}/{{ forward.protocol }} comment "{{ forward.name }}"
+      {% endfor %}
+      
+      # Remove rules
+      {% for forward in final_port_forwards %}
+      sudo ufw delete allow {{ forward.external_port }}/{{ forward.protocol }}
+      {% endfor %}
+      {% elif final_firewall_tool == "firewalld" %}
+      # Firewalld Commands
+      {% for forward in final_port_forwards %}
+      sudo firewall-cmd --permanent --add-port={{ forward.external_port }}/{{ forward.protocol }}
+      {% endfor %}
+      sudo firewall-cmd --reload
+      
+      # Remove rules
+      {% for forward in final_port_forwards %}
+      sudo firewall-cmd --permanent --remove-port={{ forward.external_port }}/{{ forward.protocol }}
+      {% endfor %}
+      {% elif final_firewall_tool == "iptables" %}
+      # IPTables Commands  
+      {% for forward in final_port_forwards %}
+      sudo iptables -A INPUT -p {{ forward.protocol }} --dport {{ forward.external_port }} -j ACCEPT
+      {% endfor %}
+      
+      # Remove rules
+      {% for forward in final_port_forwards %}
+      sudo iptables -D INPUT -p {{ forward.protocol }} --dport {{ forward.external_port }} -j ACCEPT
+      {% endfor %}
+      {% endif %}
+      
+      Troubleshooting:
+      {% if final_firewall_tool == "ufw" %}
+      - Check status: sudo ufw status verbose
+      - Check logs: sudo journalctl -u ufw
+      {% elif final_firewall_tool == "firewalld" %}
+      - Check status: sudo firewall-cmd --list-all
+      - Check logs: sudo journalctl -u firewalld
+      {% elif final_firewall_tool == "iptables" %}
+      - Check rules: sudo iptables -L -n
+      - Check NAT: sudo iptables -t nat -L -n
+      {% endif %}
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+  when: save_forwarding_config | default(true)
+
+- name: Display firewall configuration
+  ansible.builtin.debug:
+    msg:
+      - "Firewall configured: {{ final_firewall_tool }}"
+      - "Rules added for {{ final_port_forwards | length }} port forwards"
+      - "{% for forward in final_port_forwards %}{{ forward.external_port }}/{{ forward.protocol }} ({{ forward.name }}){% endfor %}"

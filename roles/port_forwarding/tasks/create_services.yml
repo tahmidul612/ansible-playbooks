@@ -1,0 +1,222 @@
+---
+# Systemd Service Creation for Port Forwarding
+
+- name: Create port forwarding startup script
+  ansible.builtin.copy:
+    dest: "/usr/local/bin/port-forwarding-startup.sh"
+    content: |
+      #!/bin/bash
+      # Port forwarding startup script
+      # Generated on {{ ansible_date_time.iso8601 }}
+      
+      set -e
+      
+      echo "Starting port forwarding setup..."
+      
+      {% if forwarding_method == "iptables" %}
+      # IPTables method
+      echo "Setting up iptables forwarding..."
+      
+      # Enable IP forwarding
+      echo 1 > /proc/sys/net/ipv4/ip_forward
+      
+      # Restore iptables rules if available
+      if [ -f {{ forwarding_config_dir }}/restore-iptables-rules.sh ]; then
+        {{ forwarding_config_dir }}/restore-iptables-rules.sh
+      fi
+      
+      {% for forward in final_port_forwards %}
+      # {{ forward.name }}
+      iptables -t nat -A PREROUTING -p {{ forward.protocol }} --dport {{ forward.external_port }} -j REDIRECT --to-ports {{ forward.internal_port }} 2>/dev/null || true
+      iptables -t nat -A PREROUTING -p {{ forward.protocol }} -d {{ external_ip.stdout }} --dport {{ forward.external_port }} -j DNAT --to-destination {{ external_ip.stdout }}:{{ forward.internal_port }} 2>/dev/null || true
+      iptables -A FORWARD -p {{ forward.protocol }} --dport {{ forward.internal_port }} -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
+      {% endfor %}
+      
+      {% if enable_masquerading %}
+      # Enable masquerading
+      iptables -t nat -A POSTROUTING -o {{ final_external_interface }} -j MASQUERADE 2>/dev/null || true
+      {% endif %}
+      
+      {% elif forwarding_method == "socat" %}
+      # Socat method - services are managed separately
+      echo "Socat services are managed by systemd units"
+      {% if forwarding_config_dir is defined %}
+      if [ -f {{ forwarding_config_dir }}/manage-socat-forwarding.sh ]; then
+        {{ forwarding_config_dir }}/manage-socat-forwarding.sh start
+      fi
+      {% endif %}
+      {% endif %}
+      
+      echo "Port forwarding setup completed"
+    owner: root
+    group: root
+    mode: '0755'
+  when: create_systemd_services | default(true) and not dry_run_mode | default(false)
+
+- name: Create port forwarding systemd service
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/port-forwarding.service"
+    content: |
+      [Unit]
+      Description=Kubernetes port forwarding service
+      After=network.target
+      Wants=network.target
+      
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/bin/port-forwarding-startup.sh
+      RemainAfterExit=true
+      ExecStop=/bin/bash -c '{{ forwarding_config_dir }}/cleanup-port-forwarding.sh 2>/dev/null || true'
+      
+      # Security settings
+      NoNewPrivileges=false
+      PrivateTmp=true
+      
+      [Install]
+      WantedBy=multi-user.target
+    owner: root
+    group: root
+    mode: '0644'
+  when: create_systemd_services | default(true) and forwarding_method == "iptables" and not dry_run_mode | default(false)
+  register: port_forwarding_service
+
+- name: Create network restore service
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/network-restore.service"
+    content: |
+      [Unit]
+      Description=Network configuration restore
+      After=network.target
+      Before=port-forwarding.service
+      
+      [Service]
+      Type=oneshot
+      ExecStart=/bin/bash -c 'echo 1 > /proc/sys/net/ipv4/ip_forward'
+      RemainAfterExit=true
+      
+      [Install]
+      WantedBy=multi-user.target
+    owner: root
+    group: root
+    mode: '0644'
+  when: create_systemd_services | default(true) and not dry_run_mode | default(false)
+  register: network_restore_service
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: (port_forwarding_service is changed or network_restore_service is changed) and not dry_run_mode | default(false)
+
+- name: Enable and start network restore service
+  ansible.builtin.systemd:
+    name: network-restore.service
+    enabled: "{{ restart_forwarding_on_reboot | default(true) }}"
+    state: started
+  when: create_systemd_services | default(true) and not dry_run_mode | default(false)
+
+- name: Enable and start port forwarding service
+  ansible.builtin.systemd:
+    name: port-forwarding.service
+    enabled: "{{ restart_forwarding_on_reboot | default(true) }}"
+    state: started
+  when: create_systemd_services | default(true) and forwarding_method == "iptables" and not dry_run_mode | default(false)
+
+- name: Create service management script
+  ansible.builtin.copy:
+    dest: "{{ forwarding_config_dir }}/manage-port-forwarding.sh"
+    content: |
+      #!/bin/bash
+      # Port forwarding service management script
+      # Generated on {{ ansible_date_time.iso8601 }}
+      
+      case "$1" in
+        start)
+          echo "Starting port forwarding services..."
+          {% if forwarding_method == "iptables" %}
+          systemctl start network-restore.service
+          systemctl start port-forwarding.service
+          {% elif forwarding_method == "socat" %}
+          {{ forwarding_config_dir }}/manage-socat-forwarding.sh start
+          {% endif %}
+          echo "Port forwarding started"
+          ;;
+        stop)
+          echo "Stopping port forwarding services..."
+          {% if forwarding_method == "iptables" %}
+          systemctl stop port-forwarding.service
+          {% elif forwarding_method == "socat" %}
+          {{ forwarding_config_dir }}/manage-socat-forwarding.sh stop
+          {% endif %}
+          echo "Port forwarding stopped"
+          ;;
+        restart)
+          echo "Restarting port forwarding services..."
+          {% if forwarding_method == "iptables" %}
+          systemctl restart port-forwarding.service
+          {% elif forwarding_method == "socat" %}
+          {{ forwarding_config_dir }}/manage-socat-forwarding.sh restart
+          {% endif %}
+          echo "Port forwarding restarted"
+          ;;
+        status)
+          echo "Checking port forwarding status..."
+          {% if forwarding_method == "iptables" %}
+          echo "--- Network Restore Service ---"
+          systemctl status network-restore.service --no-pager
+          echo ""
+          echo "--- Port Forwarding Service ---"
+          systemctl status port-forwarding.service --no-pager
+          echo ""
+          echo "--- Active IPTables Rules ---"
+          iptables -t nat -L PREROUTING -n --line-numbers | grep -E "({{ final_port_forwards | map(attribute='external_port') | join('|') }})"
+          {% elif forwarding_method == "socat" %}
+          {{ forwarding_config_dir }}/manage-socat-forwarding.sh status
+          {% endif %}
+          echo ""
+          echo "--- Listening Ports ---"
+          netstat -tuln | grep -E "({{ final_port_forwards | map(attribute='external_port') | join('|') }})"
+          ;;
+        enable)
+          echo "Enabling port forwarding services..."
+          {% if forwarding_method == "iptables" %}
+          systemctl enable network-restore.service
+          systemctl enable port-forwarding.service
+          {% elif forwarding_method == "socat" %}
+          {{ forwarding_config_dir }}/manage-socat-forwarding.sh enable
+          {% endif %}
+          echo "Port forwarding enabled for auto-start"
+          ;;
+        disable)
+          echo "Disabling port forwarding services..."
+          {% if forwarding_method == "iptables" %}
+          systemctl disable port-forwarding.service
+          systemctl disable network-restore.service
+          {% elif forwarding_method == "socat" %}
+          {{ forwarding_config_dir }}/manage-socat-forwarding.sh disable
+          {% endif %}
+          echo "Port forwarding disabled"
+          ;;
+        test)
+          echo "Testing port forwarding connectivity..."
+          {% for forward in final_port_forwards %}
+          echo "Testing {{ forward.name }} ({{ forward.external_port }}/{{ forward.protocol }})..."
+          if nc -z{% if forward.protocol == 'udp' %}u{% endif %} {{ external_ip.stdout }} {{ forward.external_port }} 2>/dev/null; then
+            echo "  ✓ {{ forward.external_port }}/{{ forward.protocol }} is accessible"
+          else
+            echo "  ✗ {{ forward.external_port }}/{{ forward.protocol }} is not accessible"
+          fi
+          {% endfor %}
+          ;;
+        *)
+          echo "Usage: $0 {start|stop|restart|status|enable|disable|test}"
+          echo ""
+          echo "Port Forwarding Configuration:"
+          {% for forward in final_port_forwards %}
+          echo "  - {{ forward.name }}: {{ forward.external_port }} -> {{ forward.internal_port }} ({{ forward.protocol }})"
+          {% endfor %}
+          exit 1
+          ;;
+      esac
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
