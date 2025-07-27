@@ -1,0 +1,303 @@
+---
+# Production Deployment Playbook
+# Streamlined setup for production-ready Kubernetes cluster with ingress and certificates
+
+- name: Deploy Kubernetes Cluster Foundation
+  hosts: all
+  become: true
+  gather_facts: true
+  
+  pre_tasks:
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Validate production deployment variables
+      ansible.builtin.assert:
+        that:
+          - wildcard_domains is defined
+          - wildcard_domains | length > 0
+        fail_msg: "Production deployment requires wildcard_domains to be configured"
+        success_msg: "Production deployment validation passed"
+
+  roles:
+    - role: common
+      tags: [always, common]
+    
+    - role: docker
+      tags: [docker, container-runtime]
+    
+    - role: tailscale
+      tags: [tailscale, networking]
+
+- name: Deploy Kubernetes Master
+  hosts: k8s_master
+  become: true
+  serial: 1
+  roles:
+    - role: kubernetes
+      tags: [kubernetes, k8s-master]
+    
+    - role: helm
+      tags: [helm, kubernetes]
+      when: install_helm | default(true)
+
+- name: Deploy Kubernetes Workers
+  hosts: k8s_workers
+  become: true
+  serial: "{{ k8s_worker_batch_size | default(2) }}"
+  roles:
+    - role: kubernetes
+      tags: [kubernetes, k8s-worker]
+
+- name: Deploy LoadBalancer Support
+  hosts: k8s_master
+  become: true
+  tasks:
+    - name: Deploy MetalLB for LoadBalancer services
+      ansible.builtin.include_role:
+        name: metallb
+      vars:
+        # Use auto-detected IP range or fallback to configured range
+        metallb_ip_pools: "{{ metallb_ip_pools | default([]) }}"
+        auto_detect_ip_range: true
+        verify_metallb_installation: true
+      tags: [metallb, loadbalancer]
+      when: enable_metallb | default(true)
+
+- name: Deploy Ingress System with LoadBalancer
+  hosts: k8s_master
+  become: true
+  tasks:
+    - name: Deploy nginx ingress with LoadBalancer support
+      ansible.builtin.include_role:
+        name: ingress_system
+      vars:
+        nginx_ingress_service_type: "LoadBalancer"
+        enable_metallb_integration: true
+        enable_nodeport_fallback: true
+        enable_port_forwarding_fallback: "{{ enable_port_forwarding_fallback | default(false) }}"
+        enable_cert_manager: true
+      tags: [ingress, nginx-ingress, cert-manager]
+
+- name: Deploy Wildcard Certificates
+  hosts: k8s_master
+  become: true
+  tasks:
+    - name: Create wildcard certificates for all domains
+      ansible.builtin.include_role:
+        name: wildcard_certs
+      vars:
+        wildcard_domains: "{{ wildcard_domains }}"
+        use_staging_for_testing: "{{ use_staging_for_testing | default(false) }}"
+        create_ingress_templates: true
+        verify_cert_installation: true
+      tags: [certificates, wildcard-certs]
+      when: wildcard_domains is defined and wildcard_domains | length > 0
+
+- name: Setup Port Forwarding Fallback (Optional)
+  hosts: k8s_master
+  become: true
+  tasks:
+    - name: Configure port forwarding as fallback
+      ansible.builtin.include_role:
+        name: port_forwarding
+      vars:
+        auto_detect_nodeports: true
+        detect_nginx_ingress: true
+        manage_firewall: true
+        create_systemd_services: true
+        verify_port_forwarding: true
+      tags: [port-forwarding, fallback]
+      when: enable_port_forwarding_fallback | default(false)
+
+- name: Final Validation and Reporting
+  hosts: k8s_master
+  become: true
+  tasks:
+    - name: Get user home directory
+      ansible.builtin.shell: echo ~{{ ansible_user }}
+      register: user_home_dir
+      changed_when: false
+      tags: [always]
+    
+    - name: Set kubeconfig path
+      ansible.builtin.set_fact:
+        kubeconfig_path: "{{ user_home_dir.stdout }}/.kube/config"
+      tags: [always]
+    
+    - name: Run comprehensive cluster validation
+      ansible.builtin.include_role:
+        name: cluster_health
+      vars:
+        check_helm: true
+        check_ingress_system: true
+        check_certificates: true
+        check_metallb: "{{ enable_metallb | default(true) }}"
+      tags: [validation]
+    
+    - name: Generate production deployment report
+      ansible.builtin.shell: |
+        echo "=== Production Deployment Summary ==="
+        echo "Deployment Date: $(date -Iseconds)"
+        echo ""
+        
+        echo "=== Cluster Status ==="
+        kubectl get nodes -o wide
+        echo ""
+        
+        echo "=== Ingress System ==="
+        kubectl get services -n ingress-nginx
+        kubectl get pods -n ingress-nginx
+        echo ""
+        
+        echo "=== MetalLB Status ==="
+        kubectl get pods -n metallb-system 2>/dev/null || echo "MetalLB not deployed"
+        kubectl get ipaddresspools --all-namespaces 2>/dev/null || echo "No IP pools configured"
+        echo ""
+        
+        echo "=== Certificate Manager ==="
+        kubectl get pods -n cert-manager
+        kubectl get clusterissuers
+        echo ""
+        
+        echo "=== Wildcard Certificates ==="
+        kubectl get certificates --all-namespaces
+        echo ""
+        
+        echo "=== LoadBalancer Services ==="
+        kubectl get services --all-namespaces --field-selector spec.type=LoadBalancer
+        echo ""
+        
+        echo "=== Ingress Resources ==="
+        kubectl get ingress --all-namespaces
+        echo ""
+        
+        echo "=== External Access Information ==="
+        # Get LoadBalancer external IP
+        LB_IP=$(kubectl get service ingress-nginx-controller -n ingress-nginx -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
+        if [ -n "$LB_IP" ] && [ "$LB_IP" != "<pending>" ]; then
+          echo "LoadBalancer External IP: $LB_IP"
+          echo "HTTP Access: http://$LB_IP"
+          echo "HTTPS Access: https://$LB_IP"
+        else
+          # Fallback to NodePort information
+          NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="ExternalIP")].address}' 2>/dev/null)
+          if [ -z "$NODE_IP" ]; then
+            NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+          fi
+          HTTP_NODEPORT=$(kubectl get service ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.ports[?(@.name=="http")].nodePort}' 2>/dev/null)
+          HTTPS_NODEPORT=$(kubectl get service ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.ports[?(@.name=="https")].nodePort}' 2>/dev/null)
+          
+          if [ -n "$HTTP_NODEPORT" ] && [ -n "$HTTPS_NODEPORT" ]; then
+            echo "NodePort Access:"
+            echo "  Node IP: $NODE_IP"
+            echo "  HTTP: http://$NODE_IP:$HTTP_NODEPORT"
+            echo "  HTTPS: https://$NODE_IP:$HTTPS_NODEPORT"
+          fi
+        fi
+        echo ""
+        
+        echo "=== DNS Configuration Required ==="
+        {% for domain in wildcard_domains | default([]) %}
+        echo "For {{ domain.domain }}:"
+        if [ -n "$LB_IP" ] && [ "$LB_IP" != "<pending>" ]; then
+          echo "  A     {{ domain.domain }}           $LB_IP"
+          echo "  A     *.{{ domain.domain }}         $LB_IP"
+        elif [ -n "$NODE_IP" ]; then
+          echo "  A     {{ domain.domain }}           $NODE_IP"
+          echo "  A     *.{{ domain.domain }}         $NODE_IP"
+          echo "  Note: Remember to include port numbers in URLs when using NodePort"
+        fi
+        echo ""
+        {% endfor %}
+        
+        echo "=== Next Steps ==="
+        echo "1. Configure DNS records as shown above"
+        echo "2. Test certificate issuance: kubectl get certificates --all-namespaces"
+        echo "3. Deploy applications using ingress templates in ~/k8s-wildcard-certs/"
+        echo "4. Monitor cluster health and certificate renewals"
+        echo ""
+        
+        echo "=== Configuration Files Location ==="
+        echo "- Ingress configs: ~/k8s-ingress-configs/"
+        echo "- Certificate configs: ~/k8s-wildcard-certs/"
+        echo "- MetalLB configs: ~/k8s-metallb-configs/"
+        {% if enable_port_forwarding_fallback | default(false) %}
+        echo "- Port forwarding configs: ~/k8s-port-forwarding/"
+        {% endif %}
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      become_user: "{{ ansible_user }}"
+      register: deployment_report
+      changed_when: false
+      tags: [always]
+    
+    - name: Save deployment report
+      ansible.builtin.copy:
+        dest: "{{ user_home_dir.stdout }}/production-deployment-report.txt"
+        content: |
+          {{ deployment_report.stdout }}
+          
+          Troubleshooting Commands:
+          ========================
+          
+          # Check overall cluster health
+          kubectl get nodes
+          kubectl get pods --all-namespaces
+          
+          # Check ingress system
+          kubectl logs -n ingress-nginx -l app.kubernetes.io/name=ingress-nginx
+          kubectl describe service ingress-nginx-controller -n ingress-nginx
+          
+          # Check MetalLB (if enabled)
+          kubectl logs -n metallb-system -l app=metallb
+          kubectl get ipaddresspools --all-namespaces
+          
+          # Check certificates
+          kubectl describe certificates --all-namespaces
+          kubectl logs -n cert-manager -l app=cert-manager
+          
+          # Test connectivity
+          {% for domain in wildcard_domains | default([]) %}
+          # Test {{ domain.domain }}
+          curl -I http://{{ domain.domain }}
+          curl -I -k https://{{ domain.domain }}
+          {% endfor %}
+          
+          Management Scripts:
+          ==================
+          {% if enable_metallb | default(true) %}
+          - MetalLB validation: ~/k8s-metallb-configs/metallb-validation-report.txt
+          {% endif %}
+          - Ingress configuration: ~/k8s-ingress-configs/
+          - Wildcard certificates: ~/k8s-wildcard-certs/QUICK_REFERENCE.md
+          {% if enable_port_forwarding_fallback | default(false) %}
+          - Port forwarding: ~/k8s-port-forwarding/manage-port-forwarding.sh
+          {% endif %}
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0644'
+      tags: [always]
+    
+    - name: Display deployment summary
+      ansible.builtin.debug:
+        msg:
+          - "🎉 Production deployment completed successfully!"
+          - ""
+          - "Cluster Status:"
+          - "- Kubernetes cluster with {{ groups['k8s_workers'] | length }} worker nodes"
+          - "- {% if enable_metallb | default(true) %}MetalLB LoadBalancer support enabled{% else %}NodePort access configured{% endif %}"
+          - "- Nginx ingress controller deployed"
+          - "- cert-manager with Let's Encrypt configured"
+          - "- {% if wildcard_domains | default([]) | length > 0 %}{{ wildcard_domains | length }} wildcard certificate(s) created{% else %}No wildcard certificates configured{% endif %}"
+          - ""
+          - "Next Steps:"
+          - "1. Configure DNS records (see report for details)"
+          - "2. Deploy your applications using provided ingress templates"
+          - "3. Monitor cluster and certificate health"
+          - ""
+          - "📋 Full deployment report: ~/production-deployment-report.txt"
+          - "🔧 Management guides available in home directory"
+      tags: [always]

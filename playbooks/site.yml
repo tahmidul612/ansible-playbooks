@@ -40,6 +40,34 @@
     - role: kubernetes
       tags: [kubernetes, k8s-worker]
 
+- name: Deploy Infrastructure Components (Optional)
+  hosts: k8s_master
+  become: true
+  tasks:
+    - name: Deploy MetalLB (if enabled)
+      ansible.builtin.include_role:
+        name: metallb
+      when: enable_metallb | default(false)
+      tags: [metallb, infrastructure, never]
+
+    - name: Deploy Ingress System (if enabled)
+      ansible.builtin.include_role:
+        name: ingress_system
+      when: enable_ingress_system | default(false)
+      tags: [ingress, infrastructure, never]
+
+    - name: Deploy Wildcard Certificates (if enabled)
+      ansible.builtin.include_role:
+        name: wildcard_certs
+      when: enable_wildcard_certs | default(false) and wildcard_domains is defined
+      tags: [certificates, infrastructure, never]
+
+    - name: Setup Port Forwarding (if enabled)
+      ansible.builtin.include_role:
+        name: port_forwarding
+      when: enable_port_forwarding | default(false)
+      tags: [port-forwarding, infrastructure, never]
+
 - name: Post-deployment validation
   hosts: k8s_master
   become: true
@@ -60,7 +88,8 @@
         name: cluster_health
       vars:
         check_helm: true
-        check_ingress_system: false
+        check_ingress_system: "{{ enable_ingress_system | default(false) }}"
+        check_metallb: "{{ enable_metallb | default(false) }}"
       tags: [validation, never]
     
     - name: Display cluster information
@@ -69,6 +98,22 @@
         kubectl get nodes -o wide
         echo -e "\n=== System Pods ==="
         kubectl get pods -n kube-system
+        
+        {% if enable_ingress_system | default(false) %}
+        echo -e "\n=== Ingress System ==="
+        kubectl get pods -n ingress-nginx 2>/dev/null || echo "Ingress system not deployed"
+        kubectl get services -n ingress-nginx 2>/dev/null || echo "No ingress services"
+        {% endif %}
+        
+        {% if enable_metallb | default(false) %}
+        echo -e "\n=== MetalLB ==="
+        kubectl get pods -n metallb-system 2>/dev/null || echo "MetalLB not deployed"
+        {% endif %}
+        
+        {% if enable_wildcard_certs | default(false) %}
+        echo -e "\n=== Certificates ==="
+        kubectl get certificates --all-namespaces 2>/dev/null || echo "No certificates found"
+        {% endif %}
       environment:
         KUBECONFIG: "{{ kubeconfig_path }}"
       become_user: "{{ ansible_user }}"
@@ -79,4 +124,22 @@
     - name: Show cluster status
       ansible.builtin.debug:
         var: cluster_info.stdout_lines
+      tags: [always]
+
+    - name: Display next steps
+      ansible.builtin.debug:
+        msg:
+          - "🎉 Kubernetes cluster deployment completed!"
+          - ""
+          - "Basic cluster is ready. For production setup with ingress and certificates:"
+          - "  ./quick-deploy.sh -d 'yourdomain.com' -e 'admin@yourdomain.com'"
+          - ""
+          - "Or run the full production playbook:"
+          - "  ansible-playbook -i inventory/hosts.yml playbooks/deploy_production.yml"
+          - ""
+          - "Available infrastructure components (use --tags):"
+          - "  - metallb: LoadBalancer support"
+          - "  - ingress: Nginx ingress controller with cert-manager"
+          - "  - certificates: Wildcard Let's Encrypt certificates"
+          - "  - port-forwarding: NodePort fallback with port forwarding"
       tags: [always]
