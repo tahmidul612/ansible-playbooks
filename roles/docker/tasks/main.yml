@@ -64,7 +64,6 @@
     name:
       - docker-ce
       - docker-ce-cli
-      - containerd.io
     state: present
     update_cache: true
 
