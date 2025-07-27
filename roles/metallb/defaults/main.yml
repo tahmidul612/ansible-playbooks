@@ -1,0 +1,56 @@
+---
+# MetalLB Role Defaults
+
+# MetalLB version
+metallb_version: "v0.13.12"
+
+# Enable MetalLB installation
+enable_metallb: true
+
+# MetalLB namespace
+metallb_namespace: "metallb-system"
+
+# IP address pool configuration
+# Define IP ranges for LoadBalancer services
+metallb_ip_pools:
+  - name: "default"
+    protocol: "layer2"
+    addresses:
+      - "192.168.1.240-192.168.1.250"  # Default range - MUST be updated
+    auto_assign: true
+
+# L2 Advertisement configuration
+metallb_l2_advertisements:
+  - name: "default"
+    ip_address_pools:
+      - "default"
+
+# BGP configuration (optional, for advanced setups)
+enable_bgp: false
+metallb_bgp_peers: []
+
+# Installation settings
+metallb_install_timeout: 300
+metallb_ready_timeout: 180
+component_ready_retries: 3
+component_ready_delay: 30
+
+# Kubeconfig settings
+kubeconfig_path: "{{ ansible_env.HOME }}/.kube/config"
+
+# Network detection settings
+auto_detect_ip_range: true
+default_interface: "eth0"
+ip_range_offset: 10  # How many IPs to reserve for LoadBalancer pool
+
+# Validation settings
+verify_metallb_installation: true
+test_loadbalancer_service: false
+
+# Configuration backup
+save_metallb_config: true
+metallb_config_backup_dir: "{{ ansible_env.HOME }}/k8s-metallb-configs"
+
+# Troubleshooting
+debug_metallb: false
+cleanup_on_failure: true

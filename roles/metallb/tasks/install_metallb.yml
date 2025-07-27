@@ -1,0 +1,74 @@
+---
+# MetalLB Installation Tasks
+
+- name: Check if MetalLB namespace exists
+  ansible.builtin.shell: |
+    kubectl get namespace {{ metallb_namespace }}
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: metallb_namespace_check
+  failed_when: false
+  changed_when: false
+
+- name: Create MetalLB namespace
+  ansible.builtin.shell: |
+    kubectl create namespace {{ metallb_namespace }}
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  when: metallb_namespace_check.rc != 0
+
+- name: Apply MetalLB manifest
+  ansible.builtin.shell: |
+    kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/{{ metallb_version }}/config/manifests/metallb-native.yaml
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: metallb_install
+  retries: "{{ component_ready_retries }}"
+  delay: "{{ component_ready_delay }}"
+
+- name: Wait for MetalLB controller to be ready
+  ansible.builtin.shell: |
+    kubectl wait --namespace {{ metallb_namespace }} \
+      --for=condition=ready pod \
+      --selector=app=metallb,component=controller \
+      --timeout={{ metallb_ready_timeout }}s
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: metallb_controller_ready
+  retries: "{{ component_ready_retries }}"
+  delay: "{{ component_ready_delay }}"
+
+- name: Wait for MetalLB speaker to be ready
+  ansible.builtin.shell: |
+    kubectl wait --namespace {{ metallb_namespace }} \
+      --for=condition=ready pod \
+      --selector=app=metallb,component=speaker \
+      --timeout={{ metallb_ready_timeout }}s
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: metallb_speaker_ready
+  retries: "{{ component_ready_retries }}"
+  delay: "{{ component_ready_delay }}"
+
+- name: Verify MetalLB installation
+  ansible.builtin.shell: |
+    kubectl get pods -n {{ metallb_namespace }}
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: metallb_pods
+  changed_when: false
+
+- name: Display MetalLB installation status
+  ansible.builtin.debug:
+    msg:
+      - "MetalLB installed successfully!"
+      - "Version: {{ metallb_version }}"
+      - "Namespace: {{ metallb_namespace }}"
+      - "Controller Status: {{ 'Ready' if metallb_controller_ready.rc == 0 else 'Check manually' }}"
+      - "Speaker Status: {{ 'Ready' if metallb_speaker_ready.rc == 0 else 'Check manually' }}"

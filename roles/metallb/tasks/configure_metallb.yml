@@ -1,0 +1,163 @@
+---
+# MetalLB Configuration Tasks
+
+- name: Create IPAddressPools
+  ansible.builtin.shell: |
+    cat <<EOF | kubectl apply -f -
+    apiVersion: metallb.io/v1beta1
+    kind: IPAddressPool
+    metadata:
+      name: {{ item.name }}
+      namespace: {{ metallb_namespace }}
+    spec:
+      addresses:
+    {% for address in item.addresses %}
+      - {{ address }}
+    {% endfor %}
+    {% if item.auto_assign is defined %}
+      autoAssign: {{ item.auto_assign | lower }}
+    {% endif %}
+    EOF
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  loop: "{{ final_metallb_ip_pools }}"
+  register: ip_pools_creation
+  retries: 3
+  delay: 10
+
+- name: Create L2Advertisements
+  ansible.builtin.shell: |
+    cat <<EOF | kubectl apply -f -
+    apiVersion: metallb.io/v1beta1
+    kind: L2Advertisement
+    metadata:
+      name: {{ item.name | default('default') }}
+      namespace: {{ metallb_namespace }}
+    spec:
+      ipAddressPools:
+    {% for pool in item.ip_address_pools %}
+      - {{ pool }}
+    {% endfor %}
+    {% if item.interfaces is defined %}
+      interfaces:
+    {% for interface in item.interfaces %}
+      - {{ interface }}
+    {% endfor %}
+    {% endif %}
+    EOF
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  loop: "{{ metallb_l2_advertisements }}"
+  register: l2_ads_creation
+  retries: 3
+  delay: 10
+
+- name: Create BGP configuration (if enabled)
+  ansible.builtin.shell: |
+    cat <<EOF | kubectl apply -f -
+    apiVersion: metallb.io/v1beta2
+    kind: BGPPeer
+    metadata:
+      name: {{ item.name }}
+      namespace: {{ metallb_namespace }}
+    spec:
+      myASN: {{ item.my_asn }}
+      peerASN: {{ item.peer_asn }}
+      peerAddress: {{ item.peer_address }}
+    {% if item.source_address is defined %}
+      sourceAddress: {{ item.source_address }}
+    {% endif %}
+    {% if item.hold_time is defined %}
+      holdTime: {{ item.hold_time }}
+    {% endif %}
+    EOF
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  loop: "{{ metallb_bgp_peers }}"
+  when: enable_bgp | default(false) and metallb_bgp_peers | length > 0
+  register: bgp_peers_creation
+  retries: 3
+  delay: 10
+
+- name: Wait for MetalLB configuration to be applied
+  ansible.builtin.pause:
+    seconds: 10
+
+- name: Verify IPAddressPools
+  ansible.builtin.shell: |
+    kubectl get ipaddresspools -n {{ metallb_namespace }}
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: verify_ip_pools
+  changed_when: false
+
+- name: Verify L2Advertisements
+  ansible.builtin.shell: |
+    kubectl get l2advertisements -n {{ metallb_namespace }}
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: verify_l2_ads
+  changed_when: false
+
+- name: Save MetalLB configuration
+  ansible.builtin.copy:
+    dest: "{{ metallb_config_backup_dir }}/metallb-config.yaml"
+    content: |
+      # MetalLB Configuration
+      # Generated on: {{ ansible_date_time.iso8601 }}
+      
+      # IPAddressPools
+      {% for pool in final_metallb_ip_pools %}
+      ---
+      apiVersion: metallb.io/v1beta1
+      kind: IPAddressPool
+      metadata:
+        name: {{ pool.name }}
+        namespace: {{ metallb_namespace }}
+      spec:
+        addresses:
+      {% for address in pool.addresses %}
+        - {{ address }}
+      {% endfor %}
+      {% if pool.auto_assign is defined %}
+        autoAssign: {{ pool.auto_assign | lower }}
+      {% endif %}
+      {% endfor %}
+      
+      # L2Advertisements
+      {% for l2ad in metallb_l2_advertisements %}
+      ---
+      apiVersion: metallb.io/v1beta1
+      kind: L2Advertisement
+      metadata:
+        name: {{ l2ad.name | default('default') }}
+        namespace: {{ metallb_namespace }}
+      spec:
+        ipAddressPools:
+      {% for pool in l2ad.ip_address_pools %}
+        - {{ pool }}
+      {% endfor %}
+      {% if l2ad.interfaces is defined %}
+        interfaces:
+      {% for interface in l2ad.interfaces %}
+        - {{ interface }}
+      {% endfor %}
+      {% endif %}
+      {% endfor %}
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+  when: save_metallb_config | default(true)
+
+- name: Display MetalLB configuration status
+  ansible.builtin.debug:
+    msg:
+      - "MetalLB configuration applied successfully!"
+      - "IPAddressPools: {{ verify_ip_pools.stdout_lines | length }} created"
+      - "L2Advertisements: {{ verify_l2_ads.stdout_lines | length }} created"
+      - "BGP Peers: {{ 'Enabled' if enable_bgp else 'Disabled' }}"

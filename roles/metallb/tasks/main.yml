@@ -1,0 +1,32 @@
+---
+# MetalLB Installation and Configuration
+
+- name: Get user home directory
+  ansible.builtin.shell: echo ~{{ ansible_user }}
+  register: user_home
+  changed_when: false
+
+- name: Create MetalLB config backup directory
+  ansible.builtin.file:
+    path: "{{ metallb_config_backup_dir }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+  when: save_metallb_config | default(true)
+
+- name: Include IP range detection tasks
+  ansible.builtin.include_tasks: detect_ip_range.yml
+  when: auto_detect_ip_range | default(true)
+
+- name: Include MetalLB installation tasks
+  ansible.builtin.include_tasks: install_metallb.yml
+  when: enable_metallb | default(true)
+
+- name: Include MetalLB configuration tasks
+  ansible.builtin.include_tasks: configure_metallb.yml
+  when: enable_metallb | default(true)
+
+- name: Include validation tasks
+  ansible.builtin.include_tasks: validate_metallb.yml
+  when: verify_metallb_installation | default(true)

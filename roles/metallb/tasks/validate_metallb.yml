@@ -1,0 +1,147 @@
+---
+# MetalLB Validation Tasks
+
+- name: Check MetalLB controller status
+  ansible.builtin.shell: |
+    kubectl get deployment -n {{ metallb_namespace }} controller -o jsonpath='{.status.readyReplicas}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: controller_status
+  changed_when: false
+
+- name: Check MetalLB speaker status
+  ansible.builtin.shell: |
+    kubectl get daemonset -n {{ metallb_namespace }} speaker -o jsonpath='{.status.numberReady}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: speaker_status
+  changed_when: false
+
+- name: Get all MetalLB resources
+  ansible.builtin.shell: |
+    echo "=== MetalLB Pods ==="
+    kubectl get pods -n {{ metallb_namespace }}
+    echo -e "\n=== IPAddressPools ==="
+    kubectl get ipaddresspools -n {{ metallb_namespace }}
+    echo -e "\n=== L2Advertisements ==="
+    kubectl get l2advertisements -n {{ metallb_namespace }}
+    echo -e "\n=== Services with LoadBalancer ==="
+    kubectl get services --all-namespaces -o wide | grep LoadBalancer || echo "No LoadBalancer services found"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: metallb_resources
+  changed_when: false
+
+- name: Create test LoadBalancer service (if enabled)
+  ansible.builtin.shell: |
+    cat <<EOF | kubectl apply -f -
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: metallb-test-service
+      namespace: default
+    spec:
+      type: LoadBalancer
+      ports:
+      - port: 80
+        targetPort: 8080
+        protocol: TCP
+      selector:
+        app: metallb-test
+    ---
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: metallb-test
+      namespace: default
+    spec:
+      replicas: 1
+      selector:
+        matchLabels:
+          app: metallb-test
+      template:
+        metadata:
+          labels:
+            app: metallb-test
+        spec:
+          containers:
+          - name: test
+            image: nginx:alpine
+            ports:
+            - containerPort: 80
+    EOF
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  when: test_loadbalancer_service | default(false)
+  register: test_service_creation
+
+- name: Wait for test service to get external IP
+  ansible.builtin.shell: |
+    timeout 60 bash -c 'until kubectl get service metallb-test-service -o jsonpath="{.status.loadBalancer.ingress[0].ip}" | grep -E "^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$"; do sleep 2; done'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  register: test_service_ip
+  when: test_loadbalancer_service | default(false)
+  failed_when: false
+
+- name: Clean up test service
+  ansible.builtin.shell: |
+    kubectl delete service metallb-test-service --ignore-not-found
+    kubectl delete deployment metallb-test --ignore-not-found
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  when: test_loadbalancer_service | default(false)
+
+- name: Save MetalLB validation report
+  ansible.builtin.copy:
+    dest: "{{ metallb_config_backup_dir }}/metallb-validation-report.txt"
+    content: |
+      MetalLB Validation Report
+      ========================
+      
+      Validation Date: {{ ansible_date_time.iso8601 }}
+      MetalLB Version: {{ metallb_version }}
+      
+      Component Status:
+      - Controller Ready Replicas: {{ controller_status.stdout | default('Unknown') }}
+      - Speaker Ready Replicas: {{ speaker_status.stdout | default('Unknown') }}
+      
+      {% if test_loadbalancer_service | default(false) %}
+      LoadBalancer Test:
+      - Test Service Created: {{ 'Success' if test_service_creation.rc == 0 else 'Failed' }}
+      - External IP Assigned: {{ test_service_ip.stdout if test_service_ip.stdout != '' else 'No IP assigned within timeout' }}
+      {% endif %}
+      
+      Resource Summary:
+      {{ metallb_resources.stdout }}
+      
+      Troubleshooting Commands:
+      - Check MetalLB logs: kubectl logs -n {{ metallb_namespace }} -l app=metallb
+      - Check controller logs: kubectl logs -n {{ metallb_namespace }} -l component=controller
+      - Check speaker logs: kubectl logs -n {{ metallb_namespace }} -l component=speaker
+      - List IP pools: kubectl get ipaddresspools -n {{ metallb_namespace }}
+      - Check service events: kubectl describe service <service-name>
+      
+      Common Issues:
+      1. No external IP assigned: Check IP pool configuration and network connectivity
+      2. IP conflicts: Ensure IP range doesn't overlap with DHCP
+      3. Speaker not ready: Check node network policies and firewall rules
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+  when: save_metallb_config | default(true)
+
+- name: Display validation results
+  ansible.builtin.debug:
+    msg:
+      - "MetalLB validation completed!"
+      - "Controller Ready: {{ 'Yes' if controller_status.stdout | int > 0 else 'No' }}"
+      - "Speaker Ready: {{ 'Yes' if speaker_status.stdout | int > 0 else 'No' }}"
+      - "{% if test_loadbalancer_service | default(false) %}LoadBalancer Test: {{ 'Pass' if test_service_ip.stdout != '' else 'Fail - Check IP pool configuration' }}{% endif %}"
+      - "Full report saved to: {{ metallb_config_backup_dir }}/metallb-validation-report.txt"

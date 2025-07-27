@@ -1,0 +1,95 @@
+---
+# Automatic IP range detection for MetalLB
+
+- name: Get network interface information
+  ansible.builtin.shell: |
+    ip route | grep default | awk '{print $5}' | head -1
+  register: default_interface_detect
+  changed_when: false
+
+- name: Set default interface
+  ansible.builtin.set_fact:
+    detected_interface: "{{ default_interface_detect.stdout | default(default_interface) }}"
+
+- name: Get current IP address and subnet
+  ansible.builtin.shell: |
+    ip addr show {{ detected_interface }} | grep 'inet ' | awk '{print $2}' | head -1
+  register: current_ip_cidr
+  changed_when: false
+
+- name: Parse network information
+  ansible.builtin.set_fact:
+    current_ip: "{{ current_ip_cidr.stdout.split('/')[0] }}"
+    subnet_mask: "{{ current_ip_cidr.stdout.split('/')[1] }}"
+  when: current_ip_cidr.stdout != ""
+
+- name: Calculate network base
+  ansible.builtin.shell: |
+    python3 -c "
+    import ipaddress
+    network = ipaddress.IPv4Network('{{ current_ip_cidr.stdout }}', strict=False)
+    network_base = str(network.network_address)
+    last_octet_start = int(network_base.split('.')[3])
+    base_ip = '.'.join(network_base.split('.')[:-1])
+    
+    # Calculate LoadBalancer IP range (last 10 IPs of the subnet)
+    if network.num_addresses > 20:
+        start_ip = network.num_addresses - {{ ip_range_offset | default(10) }} - 1
+        end_ip = network.num_addresses - 2  # Exclude broadcast
+        start_address = network.network_address + start_ip
+        end_address = network.network_address + end_ip
+        print(f'{start_address}-{end_address}')
+    else:
+        # For small subnets, use a conservative range
+        print('{{ current_ip }}-{{ current_ip }}')
+    "
+  register: calculated_ip_range
+  changed_when: false
+  when: current_ip_cidr.stdout != ""
+
+- name: Set detected IP pool
+  ansible.builtin.set_fact:
+    detected_metallb_ip_pools:
+      - name: "auto-detected"
+        protocol: "layer2"
+        addresses:
+          - "{{ calculated_ip_range.stdout }}"
+        auto_assign: true
+  when: calculated_ip_range.stdout is defined and calculated_ip_range.stdout != ""
+
+- name: Display detected network information
+  ansible.builtin.debug:
+    msg:
+      - "Network Interface: {{ detected_interface }}"
+      - "Current IP/CIDR: {{ current_ip_cidr.stdout }}"
+      - "Detected LoadBalancer IP Range: {{ calculated_ip_range.stdout | default('Could not calculate') }}"
+  when: debug_metallb | default(false)
+
+- name: Use detected IP pools if available
+  ansible.builtin.set_fact:
+    final_metallb_ip_pools: "{{ detected_metallb_ip_pools | default(metallb_ip_pools) }}"
+
+- name: Save network detection info
+  ansible.builtin.copy:
+    dest: "{{ metallb_config_backup_dir }}/network-detection.txt"
+    content: |
+      MetalLB Network Detection Results
+      ===============================
+      
+      Detection Date: {{ ansible_date_time.iso8601 }}
+      Default Interface: {{ detected_interface }}
+      Current IP/CIDR: {{ current_ip_cidr.stdout }}
+      
+      Detected LoadBalancer IP Range: {{ calculated_ip_range.stdout | default('Manual configuration required') }}
+      
+      Final IP Pool Configuration:
+      {{ final_metallb_ip_pools | to_nice_yaml }}
+      
+      Notes:
+      - If auto-detection failed, update metallb_ip_pools in defaults/main.yml
+      - Ensure the IP range doesn't conflict with DHCP assignments
+      - Test LoadBalancer services after installation
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+  when: save_metallb_config | default(true)
