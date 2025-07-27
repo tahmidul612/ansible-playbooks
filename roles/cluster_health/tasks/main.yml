@@ -4,19 +4,22 @@
 - name: Initialize health check results
   ansible.builtin.set_fact:
     health_results: {}
+  when: health_results is not defined
 
 - name: Check Docker health
   ansible.builtin.include_tasks: check_docker.yml
   tags: [health, docker]
+  when: check_docker | default(true)
 
 - name: Check Tailscale health
   ansible.builtin.include_tasks: check_tailscale.yml
   tags: [health, tailscale]
+  when: check_tailscale | default(true)
 
 - name: Check Kubernetes health
   ansible.builtin.include_tasks: check_kubernetes.yml
   tags: [health, kubernetes]
-  when: k8s_master | default(false) or k8s_worker | default(false)
+  when: check_kubernetes | default(true) and (k8s_master | default(false) or k8s_worker | default(false))
 
 - name: Check Helm health
   ansible.builtin.include_tasks: check_helm.yml
@@ -34,11 +37,11 @@
       hostname: "{{ inventory_hostname }}"
       timestamp: "{{ ansible_date_time.iso8601 }}"
       overall_healthy: "{{ 
-        (health_results.docker.healthy | default(false)) and 
-        (health_results.tailscale.healthy | default(false)) and 
-        (health_results.kubernetes.healthy | default(true)) and
-        (health_results.helm.healthy | default(true)) and
-        (health_results.ingress.healthy | default(true))}}"
+        (health_results.docker.healthy | default(check_docker | default(true) == false)) and 
+        (health_results.tailscale.healthy | default(check_tailscale | default(true) == false)) and 
+        (health_results.kubernetes.healthy | default(check_kubernetes | default(true) == false)) and
+        (health_results.helm.healthy | default(check_helm | default(false) == false)) and
+        (health_results.ingress.healthy | default(check_ingress_system | default(false) == false))}}"
       components: "{{ health_results }}"
 
 - name: Display health summary

@@ -67,14 +67,14 @@
 - name: Evaluate Kubernetes health
   ansible.builtin.set_fact:
     kubernetes_health_result:
-      kubelet_active: "{{ kubelet_service_status.status.ActiveState == 'active' }}"
-      kubelet_enabled: "{{ kubelet_service_status.status.UnitFileState == 'enabled' }}"
+      kubelet_active: "{{ kubelet_service_status.status is defined and kubelet_service_status.status.ActiveState == 'active' }}"
+      kubelet_enabled: "{{ kubelet_service_status.status is defined and kubelet_service_status.status.UnitFileState == 'enabled' }}"
       kubeconfig_exists: "{{ kubeconfig_stat.stat.exists }}"
-      cluster_accessible: "{{ kubectl_nodes.rc == 0 if k8s_master | default(false) else true }}"
-      node_ready: "{{ node_ready_status.stdout == 'True' if kubeconfig_stat.stat.exists else false }}"
-      system_pods_healthy: "{{ unhealthy_system_pods.stdout | int == 0 if k8s_master | default(false) else true }}"
-      cni_pods_running: "{{ calico_running_pods.stdout | int > 0 if k8s_master | default(false) else true }}"
-      node_count: "{{ kubectl_nodes.stdout_lines | length if k8s_master | default(false) and kubectl_nodes.rc == 0 else 'N/A' }}"
+      cluster_accessible: "{{ kubectl_nodes.rc == 0 if k8s_master | default(false) and kubectl_nodes is defined else true }}"
+      node_ready: "{{ node_ready_status.stdout == 'True' if kubeconfig_stat.stat.exists and node_ready_status is defined else false }}"
+      system_pods_healthy: "{{ unhealthy_system_pods.stdout | int == 0 if k8s_master | default(false) and unhealthy_system_pods is defined else true }}"
+      cni_pods_running: "{{ calico_running_pods.stdout | int > 0 if k8s_master | default(false) and calico_running_pods is defined else true }}"
+      node_count: "{{ kubectl_nodes.stdout_lines | length if k8s_master | default(false) and kubectl_nodes is defined and kubectl_nodes.rc == 0 else 'N/A' }}"
 
 - name: Determine overall Kubernetes health
   ansible.builtin.set_fact:
