@@ -43,6 +43,12 @@ auto_detect_ip_range: true
 default_interface: "eth0"
 ip_range_offset: 10  # How many IPs to reserve for LoadBalancer pool
 
+# Public IP configuration for external access
+use_public_ips: false  # Set to true for external LoadBalancer access
+public_ip_detection_service: "ifconfig.me"  # Service to detect public IP
+gather_from_all_nodes: false  # Set to true to gather public IPs from all nodes
+external_ip_annotation: true  # Add external IP annotations to services
+
 # Validation settings
 verify_metallb_installation: true
 test_loadbalancer_service: false

@@ -1,0 +1,17 @@
+# Quick Deploy Configuration
+# Generated on 2025-07-27T13:41:05-04:00
+
+wildcard_domains:
+  - domain: "aibuddy.tahmidul612.com"
+    email: "admin@tahmidul612.com"
+    namespaces: ["default"]
+
+# Deployment settings
+enable_metallb: true
+enable_port_forwarding_fallback: false
+use_staging_for_testing: false
+
+# Advanced settings
+metallb_ip_pools: []  # Auto-detect IP range
+nginx_ingress_service_type: "LoadBalancer"
+enable_nodeport_fallback: true

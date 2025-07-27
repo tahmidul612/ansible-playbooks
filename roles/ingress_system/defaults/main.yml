@@ -11,8 +11,9 @@ ingress_target_node_name: ""  # specific node name if needed
 
 # LoadBalancer settings (when service type is LoadBalancer)
 enable_metallb_integration: true
-metallb_ip_pool: "default"  # MetalLB IP pool to use
+metallb_ip_pool: "public-ips"  # MetalLB IP pool to use (matches public IP pool name)
 loadbalancer_external_ips: []  # Static external IPs for LoadBalancer
+use_public_ip_pool: true  # Use public-ips pool when available
 
 # NodePort settings (when service type is NodePort or host network is disabled)
 nginx_http_nodeport: "32555"

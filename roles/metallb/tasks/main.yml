@@ -15,9 +15,15 @@
     mode: '0755'
   when: save_metallb_config | default(true)
 
+- name: Include public IP detection tasks
+  ansible.builtin.include_tasks: detect_public_ips.yml
+  when: use_public_ips | default(false)
+
 - name: Include IP range detection tasks
   ansible.builtin.include_tasks: detect_ip_range.yml
-  when: auto_detect_ip_range | default(true)
+  when: 
+    - auto_detect_ip_range | default(true)
+    - not use_public_ips | default(false)
 
 - name: Include MetalLB installation tasks
   ansible.builtin.include_tasks: install_metallb.yml

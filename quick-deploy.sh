@@ -196,10 +196,12 @@ enable_metallb: true
 enable_port_forwarding_fallback: $PORT_FORWARDING
 use_staging_for_testing: $STAGING
 
-# Advanced settings
-metallb_ip_pools: []  # Auto-detect IP range
+# Advanced settings - configured for public IP access
+use_public_ips: true  # Enable public IP detection for external access
+gather_from_all_nodes: true  # Gather public IPs from all cluster nodes
 nginx_ingress_service_type: "LoadBalancer"
 enable_nodeport_fallback: true
+metallb_ip_pool: "public-ips"
 EOF
     
     log_success "Configuration file created: $CONFIG_FILE"

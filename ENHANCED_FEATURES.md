@@ -5,20 +5,29 @@ This document describes the enhanced features added to the Ansible playbooks for
 ## New Roles
 
 ### 1. MetalLB Role (`roles/metallb`)
-Provides LoadBalancer support for bare-metal Kubernetes clusters.
+Provides LoadBalancer support for bare-metal Kubernetes clusters with public IP access.
 
 **Features:**
-- Automatic IP range detection
+- **Public IP detection** for external LoadBalancer access  
+- Automatic internal IP range detection (fallback)
+- Support for multi-node public IP gathering
 - Layer 2 and BGP configuration support
 - Comprehensive validation and troubleshooting
 - Configuration backup and reporting
 
 **Usage:**
 ```bash
-# Deploy with auto-detected IP range
+# Deploy with public IP detection (recommended for production)
+ansible-playbook -i inventory/hosts.yml playbooks/deploy_production.yml
+
+# Deploy with auto-detected internal IP range
 ansible-playbook -i inventory/hosts.yml playbooks/site.yml --tags metallb
 
-# Custom configuration
+# Custom public IP configuration  
+ansible-playbook -i inventory/hosts.yml playbooks/site.yml --tags metallb \
+  -e "use_public_ips=true gather_from_all_nodes=true"
+
+# Custom IP range configuration
 ansible-playbook -i inventory/hosts.yml playbooks/site.yml --tags metallb \
   -e "metallb_ip_pools=[{name: 'production', addresses: ['192.168.1.100-192.168.1.110']}]"
 ```
@@ -129,7 +138,7 @@ ansible-playbook -i inventory/hosts.yml playbooks/site.yml --tags infrastructure
 
 ## Configuration Examples
 
-### Basic Production Configuration
+### Basic Production Configuration (Public IP Access)
 ```yaml
 # production-config.yml
 wildcard_domains:
@@ -140,10 +149,17 @@ wildcard_domains:
     email: "admin@example.com"
     namespaces: ["default"]
 
+# MetalLB configuration for public IP access
 enable_metallb: true
+use_public_ips: true  # Enable public IP detection
+gather_from_all_nodes: true  # Gather IPs from all nodes
+metallb_ip_pool: "public-ips"
+
+# Ingress configuration
+nginx_ingress_service_type: "LoadBalancer"
+enable_nodeport_fallback: true
 enable_port_forwarding_fallback: false
 use_staging_for_testing: false
-nginx_ingress_service_type: "LoadBalancer"
 ```
 
 ### Advanced Configuration with Fallbacks

@@ -1,0 +1,150 @@
+---
+# Public IP Detection for MetalLB External Access
+
+- name: Detect public IP from current host
+  ansible.builtin.uri:
+    url: "https://{{ public_ip_detection_service }}"
+    method: GET
+    return_content: true
+    timeout: 10
+  register: current_host_public_ip
+  failed_when: false
+  changed_when: false
+  when: use_public_ips | default(false)
+
+- name: Set current host public IP fact
+  ansible.builtin.set_fact:
+    current_public_ip: "{{ current_host_public_ip.content | trim }}"
+  when: 
+    - use_public_ips | default(false)
+    - current_host_public_ip.status == 200
+    - current_host_public_ip.content is defined
+
+- name: Gather public IPs from all nodes in cluster
+  block:
+    - name: Get public IP from each node
+      ansible.builtin.uri:
+        url: "https://{{ public_ip_detection_service }}"
+        method: GET
+        return_content: true
+        timeout: 10
+      register: node_public_ip_result
+      failed_when: false
+      changed_when: false
+      delegate_to: "{{ item }}"
+      loop: "{{ groups['all'] }}"
+      
+    - name: Extract successful public IP results
+      ansible.builtin.set_fact:
+        all_public_ips: |
+          {% set public_ips = [] %}
+          {% for result in node_public_ip_result.results %}
+          {% if result.status == 200 and result.content is defined %}
+          {% set _ = public_ips.append(result.content | trim) %}
+          {% endif %}
+          {% endfor %}
+          {{ public_ips | unique | list }}
+          
+  when: 
+    - use_public_ips | default(false)
+    - gather_from_all_nodes | default(false)
+
+- name: Create public IP pool configuration (single IP)
+  ansible.builtin.set_fact:
+    detected_public_ip_pools:
+      - name: "public-ips"
+        protocol: "layer2"
+        addresses:
+          - "{{ current_public_ip }}/32"
+        auto_assign: true
+  when:
+    - use_public_ips | default(false)
+    - not gather_from_all_nodes | default(false)
+    - current_public_ip is defined
+
+- name: Create public IP pool configuration (multiple IPs)
+  ansible.builtin.set_fact:
+    detected_public_ip_pools:
+      - name: "public-ips"
+        protocol: "layer2"
+        addresses: "{{ all_public_ips | map('regex_replace', '^(.*)$', '\\1/32') | list }}"
+        auto_assign: true
+  when:
+    - use_public_ips | default(false)
+    - gather_from_all_nodes | default(false)
+    - all_public_ips is defined
+    - all_public_ips | length > 0
+
+- name: Display detected public IP information
+  ansible.builtin.debug:
+    msg:
+      - "Public IP Detection Results:"
+      - "Current Host Public IP: {{ current_public_ip | default('Not detected') }}"
+      - "{% if gather_from_all_nodes | default(false) %}All Node Public IPs: {{ all_public_ips | default([]) | join(', ') }}{% endif %}"
+      - "Final IP Pool: {{ detected_public_ip_pools | default('Not configured') }}"
+  when: 
+    - use_public_ips | default(false)
+    - debug_metallb | default(false)
+
+- name: Validate public IP detection
+  ansible.builtin.assert:
+    that:
+      - detected_public_ip_pools is defined
+      - detected_public_ip_pools | length > 0
+      - detected_public_ip_pools[0].addresses | length > 0
+    fail_msg: "Public IP detection failed - no valid public IPs found"
+    success_msg: "Public IP detection successful"
+  when: use_public_ips | default(false)
+
+- name: Use public IP pools if configured
+  ansible.builtin.set_fact:
+    final_metallb_ip_pools: "{{ detected_public_ip_pools }}"
+  when:
+    - use_public_ips | default(false)
+    - detected_public_ip_pools is defined
+
+- name: Save public IP detection results
+  ansible.builtin.copy:
+    dest: "{{ metallb_config_backup_dir }}/public-ip-detection.txt"
+    content: |
+      MetalLB Public IP Detection Results
+      ==================================
+      
+      Detection Date: {{ ansible_date_time.iso8601 }}
+      Detection Service: {{ public_ip_detection_service }}
+      
+      Configuration:
+      - Use Public IPs: {{ use_public_ips | default(false) }}
+      - Gather from All Nodes: {{ gather_from_all_nodes | default(false) }}
+      - External IP Annotations: {{ external_ip_annotation | default(true) }}
+      
+      Detected Public IPs:
+      {% if current_public_ip is defined %}
+      - Current Host: {{ current_public_ip }}
+      {% endif %}
+      {% if all_public_ips is defined %}
+      {% for ip in all_public_ips %}
+      - Node {{ loop.index }}: {{ ip }}
+      {% endfor %}
+      {% endif %}
+      
+      Final IP Pool Configuration:
+      {{ detected_public_ip_pools | default('Not configured') | to_nice_yaml }}
+      
+      Usage Notes:
+      - Public IPs are configured as /32 (single host) addresses
+      - Each public IP can be assigned to one LoadBalancer service
+      - Ensure cloud provider allows traffic on ports 80/443
+      - Configure DNS A records to point to assigned public IPs
+      
+      Troubleshooting:
+      - Verify nodes have internet connectivity
+      - Check cloud provider security groups/firewalls
+      - Ensure {{ public_ip_detection_service }} is accessible
+      - Test with: curl https://{{ public_ip_detection_service }}
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+  when: 
+    - use_public_ips | default(false)
+    - save_metallb_config | default(true)

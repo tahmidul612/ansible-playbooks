@@ -59,7 +59,6 @@ kubernetes_directories:
 docker_directories:
   - /etc/docker
   - /var/lib/docker
-  - /var/lib/containerd
 
 tailscale_directories:
   - /var/lib/tailscale

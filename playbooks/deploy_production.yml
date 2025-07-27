@@ -59,10 +59,12 @@
       ansible.builtin.include_role:
         name: metallb
       vars:
-        # Use auto-detected IP range or fallback to configured range
-        metallb_ip_pools: "{{ metallb_ip_pools | default([]) }}"
-        auto_detect_ip_range: true
+        # Use public IPs for external access
+        use_public_ips: true
+        gather_from_all_nodes: true
+        auto_detect_ip_range: false  # Disable internal IP detection when using public IPs
         verify_metallb_installation: true
+        debug_metallb: true
       tags: [metallb, loadbalancer]
       when: enable_metallb | default(true)
 
@@ -76,6 +78,8 @@
       vars:
         nginx_ingress_service_type: "LoadBalancer"
         enable_metallb_integration: true
+        metallb_ip_pool: "public-ips"  # Use public IP pool
+        use_public_ip_pool: true
         enable_nodeport_fallback: true
         enable_port_forwarding_fallback: "{{ enable_port_forwarding_fallback | default(false) }}"
         enable_cert_manager: true
