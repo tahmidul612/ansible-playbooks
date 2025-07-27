@@ -139,9 +139,14 @@
       ansible.builtin.command: kubeadm init --config /tmp/kubeadm-config.yaml
       register: kubeadm_init_result
 
-    - name: Create .kube directory
+    - name: Get user home directory
+      ansible.builtin.shell: echo ~{{ ansible_user }}
+      register: user_home_dir
+      changed_when: false
+
+    - name: Create .kube directory for user
       ansible.builtin.file:
-        path: "{{ ansible_env.HOME }}/.kube"
+        path: "{{ user_home_dir.stdout }}/.kube"
         state: directory
         mode: '0755'
         owner: "{{ ansible_user }}"
@@ -150,10 +155,23 @@
     - name: Copy admin.conf to user's kube config
       ansible.builtin.copy:
         src: /etc/kubernetes/admin.conf
-        dest: "{{ ansible_env.HOME }}/.kube/config"
+        dest: "{{ user_home_dir.stdout }}/.kube/config"
         remote_src: true
         owner: "{{ ansible_user }}"
         group: "{{ ansible_user }}"
+        mode: '0644'
+
+    - name: Create root .kube directory for convenience
+      ansible.builtin.file:
+        path: /root/.kube
+        state: directory
+        mode: '0755'
+
+    - name: Copy admin.conf to root's kube config
+      ansible.builtin.copy:
+        src: /etc/kubernetes/admin.conf
+        dest: /root/.kube/config
+        remote_src: true
         mode: '0644'
 
     - name: Wait for API server to be ready
@@ -195,30 +213,46 @@
       retries: 2
       delay: 5
 
-    - name: Verify kubeconfig exists
+    - name: Verify root kubeconfig exists
       ansible.builtin.stat:
-        path: "{{ ansible_env.HOME }}/.kube/config"
-      register: kubeconfig_check
+        path: /root/.kube/config
+      register: root_kubeconfig_check
+
+    - name: Verify user kubeconfig exists
+      ansible.builtin.stat:
+        path: "{{ user_home_dir.stdout }}/.kube/config"
+      register: user_kubeconfig_check
 
     - name: Display kubeconfig status
       ansible.builtin.debug:
-        msg: "Kubeconfig exists: {{ kubeconfig_check.stat.exists }}, Path: {{ ansible_env.HOME }}/.kube/config"
+        msg:
+          - "Root kubeconfig exists: {{ root_kubeconfig_check.stat.exists }}"
+          - "User kubeconfig exists: {{ user_kubeconfig_check.stat.exists }}"
+          - "User home: {{ user_home_dir.stdout }}"
 
-    - name: Test kubectl connectivity
+    - name: Test kubectl connectivity as root
       ansible.builtin.shell: |
-        export KUBECONFIG={{ ansible_env.HOME }}/.kube/config
+        export KUBECONFIG=/root/.kube/config
         kubectl cluster-info
-      become_user: "{{ ansible_user }}"
-      register: kubectl_test
+      register: kubectl_test_root
       retries: 3
       delay: 10
-      until: kubectl_test.rc == 0
+      until: kubectl_test_root.rc == 0
+
+    - name: Test kubectl connectivity as user
+      ansible.builtin.shell: |
+        export KUBECONFIG={{ user_home_dir.stdout }}/.kube/config
+        kubectl cluster-info
+      become_user: "{{ ansible_user }}"
+      register: kubectl_test_user
+      retries: 2
+      delay: 5
+      until: kubectl_test_user.rc == 0
 
     - name: Install Calico CNI
       ansible.builtin.shell: |
-        export KUBECONFIG={{ ansible_env.HOME }}/.kube/config
+        export KUBECONFIG=/root/.kube/config
         kubectl apply -f /tmp/calico.yaml
-      become_user: "{{ ansible_user }}"
       retries: 3
       delay: 10
       register: calico_result
@@ -240,9 +274,8 @@
 
     - name: Wait for Calico pods to be ready
       ansible.builtin.shell: |
-        export KUBECONFIG={{ ansible_env.HOME }}/.kube/config
+        export KUBECONFIG=/root/.kube/config
         kubectl wait --for=condition=Ready pods -l k8s-app=calico-node -n kube-system --timeout=300s
-      become_user: "{{ ansible_user }}"
       retries: 5
       delay: 30
       register: calico_pods_ready
@@ -250,9 +283,8 @@
 
     - name: Wait for CoreDNS pods to be ready
       ansible.builtin.shell: |
-        export KUBECONFIG={{ ansible_env.HOME }}/.kube/config
+        export KUBECONFIG=/root/.kube/config
         kubectl wait --for=condition=Ready pods -l k8s-app=kube-dns -n kube-system --timeout=300s
-      become_user: "{{ ansible_user }}"
       retries: 3
       delay: 30
       register: coredns_ready
@@ -295,18 +327,19 @@
 
 - name: Label worker nodes (master)
   ansible.builtin.shell: |
+    export KUBECONFIG=/root/.kube/config
     kubectl label node {{ item }} node-role.kubernetes.io/worker=worker --overwrite
   loop: "{{ groups['k8s_workers'] }}"
-  become_user: "{{ ansible_user }}"
   when: k8s_master | default(false)
   failed_when: false
 
 - name: Verify cluster status (master)
   block:
     - name: Get nodes status
-      ansible.builtin.command: kubectl get nodes
+      ansible.builtin.shell: |
+        export KUBECONFIG=/root/.kube/config
+        kubectl get nodes
       register: nodes_status
-      become_user: "{{ ansible_user }}"
       changed_when: false
 
     - name: Display cluster status

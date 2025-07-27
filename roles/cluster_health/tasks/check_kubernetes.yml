@@ -7,7 +7,7 @@
 
 - name: Set kubeconfig path
   ansible.builtin.set_fact:
-    kubeconfig_path: "{{ ansible_env.HOME }}/.kube/config"
+    kubeconfig_path: "/root/.kube/config"
 
 - name: Check if kubeconfig exists
   ansible.builtin.stat:
