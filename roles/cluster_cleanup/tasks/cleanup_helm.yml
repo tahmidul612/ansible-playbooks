@@ -22,15 +22,28 @@
     path: /usr/local/bin/helm
     state: absent
 
+- name: Get user home directory
+  ansible.builtin.shell: echo ~{{ ansible_user }}
+  register: user_home_dir
+  changed_when: false
+  when: ansible_user != 'root'
+
 - name: Remove Helm configuration directories
   ansible.builtin.file:
     path: "{{ item }}"
     state: absent
   loop:
-    - "{{ ansible_env.HOME }}/.helm"
-    - "{{ ansible_env.HOME }}/.config/helm"
     - /root/.helm
     - /root/.config/helm
+
+- name: Remove ansible_user Helm configuration directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ user_home_dir.stdout }}/.helm"
+    - "{{ user_home_dir.stdout }}/.config/helm"
+  when: ansible_user != 'root'
 
 - name: Remove user Helm configurations
   ansible.builtin.find:

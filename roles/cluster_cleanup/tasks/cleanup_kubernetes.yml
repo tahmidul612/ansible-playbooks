@@ -57,7 +57,19 @@
     path: /etc/systemd/system/kubelet.service.d
     state: absent
 
-- name: Remove kubeconfig from user directories
+- name: Get user home directory
+  ansible.builtin.shell: echo ~{{ ansible_user }}
+  register: user_home_dir
+  changed_when: false
+  when: ansible_user != 'root'
+
+- name: Remove ansible_user kubeconfig directory
+  ansible.builtin.file:
+    path: "{{ user_home_dir.stdout }}/.kube"
+    state: absent
+  when: ansible_user != 'root'
+
+- name: Remove kubeconfig from all user directories
   ansible.builtin.find:
     paths: /home
     patterns: ".kube"
@@ -65,11 +77,12 @@
     recurse: false
   register: user_kube_dirs
 
-- name: Remove user kubeconfig directories
+- name: Remove found user kubeconfig directories
   ansible.builtin.file:
     path: "{{ item.path }}"
     state: absent
   loop: "{{ user_kube_dirs.files }}"
+  when: user_kube_dirs.files is defined
 
 - name: Clean iptables rules (Kubernetes networking)
   ansible.builtin.shell: |
