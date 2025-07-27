@@ -1,0 +1,36 @@
+---
+# Wildcard Certificates Management
+
+- name: Get user home directory
+  ansible.builtin.shell: echo ~{{ ansible_user }}
+  register: user_home
+  changed_when: false
+
+- name: Create certificate config backup directory
+  ansible.builtin.file:
+    path: "{{ cert_config_backup_dir }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+  when: save_cert_config | default(true)
+
+- name: Validate domain configuration
+  ansible.builtin.include_tasks: validate_config.yml
+  when: wildcard_domains | length > 0
+
+- name: Create wildcard certificates
+  ansible.builtin.include_tasks: create_certificates.yml
+  when: wildcard_domains | length > 0
+
+- name: Create ingress templates
+  ansible.builtin.include_tasks: create_ingress_templates.yml
+  when: create_ingress_templates | default(true) and wildcard_domains | length > 0
+
+- name: Validate certificates
+  ansible.builtin.include_tasks: validate_certificates.yml
+  when: verify_cert_installation | default(true) and wildcard_domains | length > 0
+
+- name: Display configuration summary
+  ansible.builtin.include_tasks: display_summary.yml
+  when: wildcard_domains | length > 0

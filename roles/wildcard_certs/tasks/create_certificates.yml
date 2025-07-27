@@ -1,0 +1,159 @@
+---
+# Certificate Creation Tasks
+
+- name: Create wildcard certificates for each domain
+  ansible.builtin.shell: |
+    cat <<EOF | kubectl apply -f -
+    apiVersion: cert-manager.io/v1
+    kind: Certificate
+    metadata:
+      name: {{ item.domain | replace('.', '-') }}-wildcard-cert
+      namespace: {{ namespace }}
+    spec:
+      secretName: {{ item.domain | replace('.', '-') }}-wildcard-tls
+      issuerRef:
+        name: {{ item.issuer | default(default_staging_issuer if use_staging_for_testing else default_cert_issuer) }}
+        kind: ClusterIssuer
+      dnsNames:
+      - "{{ item.domain }}"
+      - "*.{{ item.domain }}"
+    {% if certificate_duration is defined %}
+      duration: {{ certificate_duration }}
+    {% endif %}
+    {% if renewal_before is defined %}
+      renewBefore: {{ renewal_before }}
+    {% endif %}
+    {% if restrict_cert_access %}
+      {% if cert_secret_annotations %}
+      secretTemplate:
+        annotations:
+      {% for key, value in cert_secret_annotations.items() %}
+          {{ key }}: "{{ value }}"
+      {% endfor %}
+      {% endif %}
+    {% endif %}
+    EOF
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  loop: "{{ wildcard_domains }}"
+  loop_control:
+    label: "{{ item.domain }} in {{ namespace }}"
+  vars:
+    namespace: "{{ inner_item }}"
+  with_nested:
+    - "{{ wildcard_domains }}"
+    - "{{ item.namespaces | default(['default']) }}"
+  loop_control:
+    loop_var: outer_item
+  when: outer_item.0 == item
+  register: cert_creation
+  retries: "{{ component_ready_retries }}"
+  delay: "{{ component_ready_delay }}"
+
+# Note: The above nested loop is complex. Let's simplify with a more readable approach:
+- name: Create wildcard certificates (simplified approach)
+  ansible.builtin.shell: |
+    for namespace in {{ item.namespaces | default(['default']) | join(' ') }}; do
+      echo "Creating certificate for {{ item.domain }} in namespace $namespace"
+      cat <<EOF | kubectl apply -f -
+    apiVersion: cert-manager.io/v1
+    kind: Certificate
+    metadata:
+      name: {{ item.domain | replace('.', '-') }}-wildcard-cert
+      namespace: $namespace
+    spec:
+      secretName: {{ item.domain | replace('.', '-') }}-wildcard-tls
+      issuerRef:
+        name: {{ item.issuer | default(default_staging_issuer if use_staging_for_testing else default_cert_issuer) }}
+        kind: ClusterIssuer
+      dnsNames:
+      - "{{ item.domain }}"
+      - "*.{{ item.domain }}"
+    {% if certificate_duration is defined %}
+      duration: {{ certificate_duration }}
+    {% endif %}
+    {% if renewal_before is defined %}
+      renewBefore: {{ renewal_before }}
+    {% endif %}
+    EOF
+    done
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  loop: "{{ wildcard_domains }}"
+  loop_control:
+    label: "{{ item.domain }}"
+  register: cert_creation_simplified
+  retries: "{{ component_ready_retries }}"
+  delay: "{{ component_ready_delay }}"
+
+- name: Wait for certificates to be ready
+  ansible.builtin.shell: |
+    for namespace in {{ item.namespaces | default(['default']) | join(' ') }}; do
+      echo "Waiting for certificate {{ item.domain | replace('.', '-') }}-wildcard-cert in namespace $namespace"
+      kubectl wait --for=condition=ready certificate {{ item.domain | replace('.', '-') }}-wildcard-cert \
+        -n $namespace --timeout={{ cert_ready_timeout }}s || true
+    done
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  loop: "{{ wildcard_domains }}"
+  loop_control:
+    label: "{{ item.domain }}"
+  register: cert_ready_wait
+  retries: "{{ component_ready_retries }}"
+  delay: "{{ component_ready_delay }}"
+
+- name: Check certificate status
+  ansible.builtin.shell: |
+    for namespace in {{ item.namespaces | default(['default']) | join(' ') }}; do
+      echo "=== Certificate Status for {{ item.domain }} in $namespace ==="
+      kubectl get certificate {{ item.domain | replace('.', '-') }}-wildcard-cert -n $namespace -o yaml | grep -A 10 'status:' || true
+      echo ""
+    done
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  become_user: "{{ ansible_user }}"
+  loop: "{{ wildcard_domains }}"
+  loop_control:
+    label: "{{ item.domain }}"
+  register: cert_status_check
+  changed_when: false
+
+- name: Save certificate configuration
+  ansible.builtin.copy:
+    dest: "{{ cert_config_backup_dir }}/wildcard-certificates.yaml"
+    content: |
+      # Wildcard Certificate Configurations
+      # Generated on: {{ ansible_date_time.iso8601 }}
+      
+      {% for domain in wildcard_domains %}
+      # Certificates for {{ domain.domain }}
+      {% for namespace in domain.namespaces | default(['default']) %}
+      ---
+      apiVersion: cert-manager.io/v1
+      kind: Certificate
+      metadata:
+        name: {{ domain.domain | replace('.', '-') }}-wildcard-cert
+        namespace: {{ namespace }}
+      spec:
+        secretName: {{ domain.domain | replace('.', '-') }}-wildcard-tls
+        issuerRef:
+          name: {{ domain.issuer | default(default_staging_issuer if use_staging_for_testing else default_cert_issuer) }}
+          kind: ClusterIssuer
+        dnsNames:
+        - "{{ domain.domain }}"
+        - "*.{{ domain.domain }}"
+      {% if certificate_duration is defined %}
+        duration: {{ certificate_duration }}
+      {% endif %}
+      {% if renewal_before is defined %}
+        renewBefore: {{ renewal_before }}
+      {% endif %}
+      {% endfor %}
+      {% endfor %}
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+  when: save_cert_config | default(true)

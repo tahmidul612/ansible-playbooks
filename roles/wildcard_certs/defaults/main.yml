@@ -1,0 +1,70 @@
+---
+# Wildcard Certificates Role Defaults
+
+# Enable wildcard certificate management
+enable_wildcard_certs: true
+
+# Domain configuration
+wildcard_domains: []
+# Example:
+# wildcard_domains:
+#   - domain: "example.com"
+#     email: "admin@example.com"
+#     issuer: "letsencrypt-prod"
+#     namespaces: ["default", "app-namespace"]
+
+# Default settings
+default_letsencrypt_email: "admin@example.com"
+default_cert_issuer: "letsencrypt-prod"
+default_staging_issuer: "letsencrypt-staging"
+
+# Certificate management
+use_staging_for_testing: false
+auto_renewal_enabled: true
+certificate_duration: "2160h"  # 90 days
+renewal_before: "720h"         # 30 days
+
+# Kubeconfig settings
+kubeconfig_path: "{{ ansible_env.HOME }}/.kube/config"
+
+# Backup and reporting
+save_cert_config: true
+cert_config_backup_dir: "{{ ansible_env.HOME }}/k8s-wildcard-certs"
+
+# Installation timeouts
+cert_creation_timeout: 300
+cert_ready_timeout: 600
+component_ready_retries: 5
+component_ready_delay: 30
+
+# HTTP-01 challenge configuration (for non-wildcard domains)
+http01_ingress_class: "nginx"
+enable_http01_fallback: true
+
+# DNS challenge configuration (for true wildcard support)
+# Note: DNS challenge requires DNS provider credentials
+enable_dns_challenge: false
+dns_provider: ""  # cloudflare, route53, etc.
+
+# Security settings
+restrict_cert_access: true
+cert_secret_annotations: {}
+
+# Validation settings
+verify_cert_installation: true
+test_cert_renewal: false
+
+# Troubleshooting
+debug_cert_manager: false
+preserve_failed_certificates: false
+
+# Ingress template settings
+create_ingress_templates: true
+default_ingress_annotations:
+  nginx.ingress.kubernetes.io/ssl-redirect: "true"
+  nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+
+# Certificate monitoring
+enable_cert_monitoring: true
+alert_on_cert_expiry: false
+cert_expiry_warning_days: 30

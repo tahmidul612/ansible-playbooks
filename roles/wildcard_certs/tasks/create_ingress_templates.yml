@@ -1,0 +1,217 @@
+---
+# Ingress Template Creation
+
+- name: Create ingress template examples for each domain
+  ansible.builtin.copy:
+    dest: "{{ cert_config_backup_dir }}/ingress-template-{{ item.domain | replace('.', '-') }}.yaml"
+    content: |
+      # Ingress Template for {{ item.domain }}
+      # Copy and modify this template for your applications
+      
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: {{ item.domain | replace('.', '-') }}-app-ingress
+        namespace: default  # Change to your application namespace
+        annotations:
+          # Default annotations
+      {% for key, value in default_ingress_annotations.items() %}
+          {{ key }}: "{{ value }}"
+      {% endfor %}
+          # cert-manager annotation for automatic certificate
+          cert-manager.io/cluster-issuer: "{{ item.issuer | default(default_cert_issuer) }}"
+          # Additional annotations as needed
+          # nginx.ingress.kubernetes.io/rewrite-target: /
+          # nginx.ingress.kubernetes.io/proxy-body-size: "0"
+      spec:
+        ingressClassName: nginx
+        tls:
+        - hosts:
+          - app.{{ item.domain }}  # Change subdomain as needed
+          - api.{{ item.domain }}  # Add more subdomains
+          secretName: {{ item.domain | replace('.', '-') }}-wildcard-tls
+        rules:
+        - host: app.{{ item.domain }}  # Change subdomain as needed
+          http:
+            paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: your-app-service  # Change to your service name
+                  port:
+                    number: 80  # Change to your service port
+        - host: api.{{ item.domain }}  # Example API subdomain
+          http:
+            paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: your-api-service  # Change to your API service name
+                  port:
+                    number: 8000  # Change to your API service port
+      
+      ---
+      # Alternative: Simple single-app ingress
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: {{ item.domain | replace('.', '-') }}-simple-ingress
+        namespace: default  # Change to your application namespace
+        annotations:
+      {% for key, value in default_ingress_annotations.items() %}
+          {{ key }}: "{{ value }}"
+      {% endfor %}
+          cert-manager.io/cluster-issuer: "{{ item.issuer | default(default_cert_issuer) }}"
+      spec:
+        ingressClassName: nginx
+        tls:
+        - hosts:
+          - {{ item.domain }}
+          - www.{{ item.domain }}
+          secretName: {{ item.domain | replace('.', '-') }}-wildcard-tls
+        rules:
+        - host: {{ item.domain }}
+          http:
+            paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: your-main-service  # Change to your service name
+                  port:
+                    number: 80  # Change to your service port
+        - host: www.{{ item.domain }}
+          http:
+            paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: your-main-service  # Change to your service name
+                  port:
+                    number: 80  # Change to your service port
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+  loop: "{{ wildcard_domains }}"
+  loop_control:
+    label: "{{ item.domain }}"
+
+- name: Create deployment guide for each domain
+  ansible.builtin.copy:
+    dest: "{{ cert_config_backup_dir }}/deployment-guide-{{ item.domain | replace('.', '-') }}.md"
+    content: |
+      # Deployment Guide for {{ item.domain }}
+      
+      ## Prerequisites
+      - Wildcard certificate for `{{ item.domain }}` has been created
+      - nginx-ingress-controller is running
+      - cert-manager is configured with ClusterIssuer: `{{ item.issuer | default(default_cert_issuer) }}`
+      
+      ## Available Certificate Secret
+      ```
+      Secret Name: {{ item.domain | replace('.', '-') }}-wildcard-tls
+      Available in namespaces: {{ item.namespaces | default(['default']) | join(', ') }}
+      ```
+      
+      ## Quick Deployment Steps
+      
+      ### 1. Deploy your application
+      ```bash
+      # Example deployment
+      kubectl create deployment my-app --image=nginx:alpine
+      kubectl expose deployment my-app --port=80 --target-port=80
+      ```
+      
+      ### 2. Create ingress using the template
+      ```bash
+      # Copy and modify the ingress template
+      cp ingress-template-{{ item.domain | replace('.', '-') }}.yaml my-app-ingress.yaml
+      
+      # Edit the file to match your application:
+      # - Change service names
+      # - Change subdomains
+      # - Update paths if needed
+      
+      # Apply the ingress
+      kubectl apply -f my-app-ingress.yaml
+      ```
+      
+      ### 3. Verify deployment
+      ```bash
+      # Check ingress status
+      kubectl get ingress
+      
+      # Check certificate status
+      kubectl get certificate {{ item.domain | replace('.', '-') }}-wildcard-cert
+      
+      # Check if certificate is ready
+      kubectl describe certificate {{ item.domain | replace('.', '-') }}-wildcard-cert
+      ```
+      
+      ### 4. DNS Configuration
+      Make sure your DNS records point to your cluster:
+      ```
+      A     {{ item.domain }}           YOUR_CLUSTER_IP
+      A     *.{{ item.domain }}         YOUR_CLUSTER_IP
+      ```
+      
+      Or using CNAME:
+      ```
+      CNAME {{ item.domain }}           your-cluster-hostname
+      CNAME *.{{ item.domain }}         your-cluster-hostname
+      ```
+      
+      ## Example Subdomains
+      With the wildcard certificate, you can use any subdomain:
+      - `app.{{ item.domain }}`
+      - `api.{{ item.domain }}`
+      - `admin.{{ item.domain }}`
+      - `staging.{{ item.domain }}`
+      - `docs.{{ item.domain }}`
+      
+      ## Troubleshooting
+      
+      ### Certificate Issues
+      ```bash
+      # Check certificate status
+      kubectl describe certificate {{ item.domain | replace('.', '-') }}-wildcard-cert
+      
+      # Check cert-manager logs
+      kubectl logs -n cert-manager -l app=cert-manager
+      
+      # Check ClusterIssuer
+      kubectl describe clusterissuer {{ item.issuer | default(default_cert_issuer) }}
+      ```
+      
+      ### Ingress Issues
+      ```bash
+      # Check ingress controller logs
+      kubectl logs -n ingress-nginx -l app.kubernetes.io/name=ingress-nginx
+      
+      # Check ingress events
+      kubectl describe ingress YOUR_INGRESS_NAME
+      
+      # Test connectivity
+      curl -H "Host: app.{{ item.domain }}" http://YOUR_CLUSTER_IP/
+      ```
+      
+      ## Multiple Namespaces
+      The certificate is available in: {{ item.namespaces | default(['default']) | join(', ') }}
+      
+      To use in other namespaces, either:
+      1. Add the namespace to the wildcard_domains configuration and re-run
+      2. Copy the secret manually:
+      ```bash
+      kubectl get secret {{ item.domain | replace('.', '-') }}-wildcard-tls -o yaml | \
+        sed 's/namespace: .*/namespace: NEW_NAMESPACE/' | \
+        kubectl apply -f -
+      ```
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+  loop: "{{ wildcard_domains }}"
+  loop_control:
+    label: "{{ item.domain }}"
