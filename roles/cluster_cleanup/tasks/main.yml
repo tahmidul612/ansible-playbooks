@@ -8,30 +8,32 @@
 - name: Clean up Ingress system
   ansible.builtin.include_tasks: cleanup_ingress.yml
   tags: [cleanup, ingress]
-  when: k8s_master | default(false) and cleanup_ingress_system | default(false)
+  when: cleanup_ingress_system | default(false) and k8s_master | default(false)
 
 - name: Clean up Kubernetes Dashboard
   ansible.builtin.include_tasks: cleanup_dashboard.yml
   tags: [cleanup, dashboard]
-  when: k8s_master | default(false) and cleanup_dashboard | default(false)
+  when: cleanup_dashboard | default(false) and k8s_master | default(false)
 
 - name: Clean up Helm
   ansible.builtin.include_tasks: cleanup_helm.yml
   tags: [cleanup, helm]
-  when: k8s_master | default(false) and cleanup_helm | default(true)
+  when: cleanup_helm | default(false) and k8s_master | default(false)
 
 - name: Clean up Kubernetes
   ansible.builtin.include_tasks: cleanup_kubernetes.yml
   tags: [cleanup, kubernetes]
-  when: k8s_master | default(false) or k8s_worker | default(false)
+  when: cleanup_kubernetes | default(false) and (k8s_master | default(false) or k8s_worker | default(false))
 
 - name: Clean up Docker
   ansible.builtin.include_tasks: cleanup_docker.yml
   tags: [cleanup, docker]
+  when: cleanup_docker | default(false)
 
 - name: Clean up Tailscale
   ansible.builtin.include_tasks: cleanup_tailscale.yml
   tags: [cleanup, tailscale]
+  when: cleanup_tailscale | default(false)
 
 - name: Generate final cleanup report
   ansible.builtin.set_fact:

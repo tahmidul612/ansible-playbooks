@@ -2,12 +2,12 @@
 # Cluster Cleanup Role Defaults
 
 # Component cleanup flags
-cleanup_docker: true
+cleanup_docker: false
 cleanup_tailscale: false
-cleanup_kubernetes: true
-cleanup_helm: true
-cleanup_dashboard: true
-cleanup_ingress_system: true
+cleanup_kubernetes: false
+cleanup_helm: false
+cleanup_dashboard: false
+cleanup_ingress_system: false
 
 # Cleanup safety settings
 confirm_cleanup: false

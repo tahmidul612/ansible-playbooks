@@ -1,48 +1,67 @@
 ---
-- name: Stop and disable tailscale service
-  ansible.builtin.systemd:
-    name: tailscaled
-    state: stopped
-    enabled: false
+- name: Check if Tailscale is installed
+  ansible.builtin.command: which tailscale
+  register: tailscale_installed_check
   failed_when: false
+  changed_when: false
 
-- name: Logout from Tailscale
-  ansible.builtin.shell: |
-    tailscale logout || true
-  failed_when: false
+- name: Skip Tailscale cleanup if not installed
+  ansible.builtin.debug:
+    msg: "Tailscale is not installed, skipping cleanup"
+  when: tailscale_installed_check.rc != 0
 
-- name: Remove Tailscale package
-  ansible.builtin.package:
-    name: tailscale
-    state: absent
-  failed_when: false
+- name: Proceed with Tailscale cleanup
+  block:
+    - name: Stop and disable tailscale service
+      ansible.builtin.systemd:
+        name: tailscaled
+        state: stopped
+        enabled: false
+      failed_when: false
 
-- name: Remove Tailscale repository (RedHat/CentOS)
-  ansible.builtin.file:
-    path: /etc/yum.repos.d/tailscale.repo
-    state: absent
-  when: ansible_os_family == "RedHat"
+    - name: Logout from Tailscale
+      ansible.builtin.shell: |
+        tailscale logout || true
+      failed_when: false
 
-- name: Remove Tailscale repository (Ubuntu/Debian)
-  ansible.builtin.file:
-    path: /etc/apt/sources.list.d/tailscale.list
-    state: absent
-  when: ansible_os_family == "Debian"
+    - name: Remove Tailscale package
+      ansible.builtin.package:
+        name: tailscale
+        state: absent
+      failed_when: false
 
-- name: Remove Tailscale GPG key (Ubuntu/Debian)
-  ansible.builtin.file:
-    path: /usr/share/keyrings/tailscale-archive-keyring.gpg
-    state: absent
-  when: ansible_os_family == "Debian"
+    - name: Remove Tailscale repository (RedHat/CentOS)
+      ansible.builtin.file:
+        path: /etc/yum.repos.d/tailscale.repo
+        state: absent
+      when: ansible_os_family == "RedHat"
 
-- name: Remove Tailscale configuration and state
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /var/lib/tailscale
-    - /etc/tailscale
+    - name: Remove Tailscale repository (Ubuntu/Debian)
+      ansible.builtin.file:
+        path: /etc/apt/sources.list.d/tailscale.list
+        state: absent
+      when: ansible_os_family == "Debian"
 
-- name: Update cleanup results - Tailscale
+    - name: Remove Tailscale GPG key (Ubuntu/Debian)
+      ansible.builtin.file:
+        path: /usr/share/keyrings/tailscale-archive-keyring.gpg
+        state: absent
+      when: ansible_os_family == "Debian"
+
+    - name: Remove Tailscale configuration and state
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /var/lib/tailscale
+        - /etc/tailscale
+
+    - name: Update cleanup results - Tailscale
+      ansible.builtin.set_fact:
+        cleanup_results: "{{ cleanup_results | combine({'tailscale': {'cleaned': true, 'timestamp': ansible_date_time.iso8601}}) }}"
+  when: tailscale_installed_check.rc == 0
+
+- name: Update cleanup results - Tailscale not installed
   ansible.builtin.set_fact:
-    cleanup_results: "{{ cleanup_results | combine({'tailscale': {'cleaned': true, 'timestamp': ansible_date_time.iso8601}}) }}"
+    cleanup_results: "{{ cleanup_results | combine({'tailscale': {'cleaned': false, 'reason': 'not_installed', 'timestamp': ansible_date_time.iso8601}}) }}"
+  when: tailscale_installed_check.rc != 0

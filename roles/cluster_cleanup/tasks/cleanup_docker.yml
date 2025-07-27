@@ -1,79 +1,98 @@
 ---
-- name: Stop and disable cri-dockerd service
-  ansible.builtin.systemd:
-    name: cri-docker
-    state: stopped
-    enabled: false
+- name: Check if Docker is installed
+  ansible.builtin.command: which docker
+  register: docker_installed_check
   failed_when: false
+  changed_when: false
 
-- name: Stop and disable Docker service
-  ansible.builtin.systemd:
-    name: docker
-    state: stopped
-    enabled: false
-  failed_when: false
+- name: Skip Docker cleanup if not installed
+  ansible.builtin.debug:
+    msg: "Docker is not installed, skipping cleanup"
+  when: docker_installed_check.rc != 0
 
-- name: Remove all Docker containers
-  ansible.builtin.shell: |
-    docker rm -f $(docker ps -aq) || true
-  failed_when: false
+- name: Proceed with Docker cleanup
+  block:
+    - name: Stop and disable cri-dockerd service
+      ansible.builtin.systemd:
+        name: cri-docker
+        state: stopped
+        enabled: false
+      failed_when: false
 
-- name: Remove all Docker images
-  ansible.builtin.shell: |
-    docker rmi -f $(docker images -q) || true
-  failed_when: false
+    - name: Stop and disable Docker service
+      ansible.builtin.systemd:
+        name: docker
+        state: stopped
+        enabled: false
+      failed_when: false
 
-- name: Remove all Docker volumes
-  ansible.builtin.shell: |
-    docker volume rm $(docker volume ls -q) || true
-  failed_when: false
+    - name: Remove all Docker containers
+      ansible.builtin.shell: |
+        docker rm -f $(docker ps -aq) || true
+      failed_when: false
 
-- name: Remove all Docker networks
-  ansible.builtin.shell: |
-    docker network rm $(docker network ls -q) || true
-  failed_when: false
+    - name: Remove all Docker images
+      ansible.builtin.shell: |
+        docker rmi -f $(docker images -q) || true
+      failed_when: false
 
-- name: Remove Docker and cri-dockerd packages
-  ansible.builtin.package:
-    name:
-      - docker-ce
-      - docker-ce-cli
-      - containerd.io
-      - docker-buildx-plugin
-      - docker-compose-plugin
-      - cri-dockerd
-    state: absent
-  failed_when: false
+    - name: Remove all Docker volumes
+      ansible.builtin.shell: |
+        docker volume rm $(docker volume ls -q) || true
+      failed_when: false
 
-- name: Remove Docker repository
-  ansible.builtin.file:
-    path: /etc/yum.repos.d/docker-ce.repo
-    state: absent
-  when: ansible_os_family == "RedHat"
+    - name: Remove all Docker networks
+      ansible.builtin.shell: |
+        docker network rm $(docker network ls -q) || true
+      failed_when: false
 
-- name: Remove Docker repository (Ubuntu/Debian)
-  ansible.builtin.apt_repository:
-    repo: "deb [arch=amd64] https://download.docker.com/linux/{{ ansible_distribution | lower }} {{ ansible_distribution_release }} stable"
-    state: absent
-  when: ansible_os_family == "Debian"
-  failed_when: false
+    - name: Remove Docker and cri-dockerd packages
+      ansible.builtin.package:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+          - cri-dockerd
+        state: absent
+      failed_when: false
 
-- name: Remove Docker configuration directories
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /etc/docker
-    - /var/lib/docker
-    - /var/lib/containerd
-    - /etc/systemd/system/cri-docker.service
-    - /etc/systemd/system/cri-docker.socket
-    - /usr/bin/cri-dockerd
+    - name: Remove Docker repository
+      ansible.builtin.file:
+        path: /etc/yum.repos.d/docker-ce.repo
+        state: absent
+      when: ansible_os_family == "RedHat"
 
-- name: Reload systemd daemon
-  ansible.builtin.systemd:
-    daemon_reload: true
+    - name: Remove Docker repository (Ubuntu/Debian)
+      ansible.builtin.apt_repository:
+        repo: "deb [arch=amd64] https://download.docker.com/linux/{{ ansible_distribution | lower }} {{ ansible_distribution_release }} stable"
+        state: absent
+      when: ansible_os_family == "Debian"
+      failed_when: false
 
-- name: Update cleanup results - Docker
+    - name: Remove Docker configuration directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/docker
+        - /var/lib/docker
+        - /var/lib/containerd
+        - /etc/systemd/system/cri-docker.service
+        - /etc/systemd/system/cri-docker.socket
+        - /usr/bin/cri-dockerd
+
+    - name: Reload systemd daemon
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Update cleanup results - Docker
+      ansible.builtin.set_fact:
+        cleanup_results: "{{ cleanup_results | combine({'docker': {'cleaned': true, 'timestamp': ansible_date_time.iso8601}}) }}"
+  when: docker_installed_check.rc == 0
+
+- name: Update cleanup results - Docker not installed
   ansible.builtin.set_fact:
-    cleanup_results: "{{ cleanup_results | combine({'docker': {'cleaned': true, 'timestamp': ansible_date_time.iso8601}}) }}"
+    cleanup_results: "{{ cleanup_results | combine({'docker': {'cleaned': false, 'reason': 'not_installed', 'timestamp': ansible_date_time.iso8601}}) }}"
+  when: docker_installed_check.rc != 0
