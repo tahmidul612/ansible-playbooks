@@ -34,9 +34,6 @@ print_usage() {
     echo ""
     echo "Environment Variables:"
     echo "  TAILSCALE_AUTHKEY - Your Tailscale authentication key"
-    echo ""
-    echo "Local Key File:"
-    echo "  keys.txt - Place your Tailscale auth key on the first line (auto-detected)"
 }
 
 check_prerequisites() {
@@ -61,11 +58,9 @@ check_prerequisites() {
     fi
     
     # Check Tailscale auth key
-    if [ -z "$TAILSCALE_AUTHKEY" ] && [ ! -f "keys.txt" ]; then
-        echo -e "${YELLOW}Warning: Neither TAILSCALE_AUTHKEY environment variable nor keys.txt file found${NC}"
-        echo -e "${YELLOW}Please set TAILSCALE_AUTHKEY or create keys.txt with your auth key on the first line${NC}"
-    elif [ -f "keys.txt" ]; then
-        echo -e "${GREEN}Found keys.txt file for Tailscale authentication${NC}"
+    if [ -z "$TAILSCALE_AUTHKEY" ]; then
+        echo -e "${YELLOW}Warning: TAILSCALE_AUTHKEY environment variable not found${NC}"
+        echo -e "${YELLOW}Please set TAILSCALE_AUTHKEY with your auth key${NC}"
     fi
     
     echo -e "${GREEN}Prerequisites check passed${NC}"

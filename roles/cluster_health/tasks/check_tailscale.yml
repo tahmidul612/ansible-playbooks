@@ -1,9 +1,16 @@
 ---
+- name: Check if Tailscale is installed
+  ansible.builtin.command: which tailscale
+  register: tailscale_installed
+  failed_when: false
+  changed_when: false
+
 - name: Check Tailscale service status
   ansible.builtin.systemd:
     name: tailscaled
   register: tailscale_service_status
   failed_when: false
+  when: tailscale_installed.rc == 0
 
 - name: Check Tailscale connection status
   ansible.builtin.shell: |
@@ -11,11 +18,15 @@
   register: tailscale_status_json
   failed_when: false
   changed_when: false
+  when: tailscale_installed.rc == 0
 
 - name: Parse Tailscale status
   ansible.builtin.set_fact:
     tailscale_status: "{{ tailscale_status_json.stdout | from_json }}"
-  when: tailscale_status_json.rc == 0
+  when: 
+    - tailscale_installed.rc == 0
+    - tailscale_status_json is defined
+    - tailscale_status_json.rc == 0
 
 - name: Get Tailscale IP address
   ansible.builtin.shell: |
@@ -23,6 +34,7 @@
   register: tailscale_ip
   failed_when: false
   changed_when: false
+  when: tailscale_installed.rc == 0
 
 - name: Check Tailscale connectivity to other nodes
   ansible.builtin.shell: |
@@ -38,26 +50,31 @@
 - name: Evaluate Tailscale health
   ansible.builtin.set_fact:
     tailscale_health_result:
-      service_active: "{{ tailscale_service_status.status.ActiveState == 'active' }}"
-      service_enabled: "{{ tailscale_service_status.status.UnitFileState == 'enabled' }}"
+      installed: "{{ tailscale_installed.rc == 0 }}"
+      service_active: "{{ tailscale_service_status.status.ActiveState == 'active' if tailscale_installed.rc == 0 and tailscale_service_status.status is defined else false }}"
+      service_enabled: "{{ tailscale_service_status.status.UnitFileState == 'enabled' if tailscale_installed.rc == 0 and tailscale_service_status.status is defined else false }}"
       authenticated: "{{ tailscale_status.BackendState == 'Running' if tailscale_status is defined else false }}"
-      has_ip: "{{ tailscale_ip.rc == 0 and tailscale_ip.stdout != '' }}"
-      ip_address: "{{ tailscale_ip.stdout | default('none') }}"
+      has_ip: "{{ tailscale_ip.rc == 0 and tailscale_ip.stdout != '' if tailscale_installed.rc == 0 and tailscale_ip is defined else false }}"
+      ip_address: "{{ tailscale_ip.stdout | default('none') if tailscale_installed.rc == 0 and tailscale_ip is defined else 'none' }}"
       online_status: "{{ tailscale_status.Self.Online if tailscale_status is defined and tailscale_status.Self is defined else false }}"
 
 - name: Set internal IP from Tailscale
   ansible.builtin.set_fact:
     internal_ip: "{{ tailscale_ip.stdout }}"
-  when: tailscale_ip.rc == 0 and tailscale_ip.stdout != ''
+  when: 
+    - tailscale_installed.rc == 0
+    - tailscale_ip is defined
+    - tailscale_ip.rc == 0 
+    - tailscale_ip.stdout != ''
 
 - name: Determine overall Tailscale health
   ansible.builtin.set_fact:
     tailscale_overall_healthy: "{{
+      tailscale_health_result.installed and
       tailscale_health_result.service_active and
       tailscale_health_result.authenticated and
       tailscale_health_result.has_ip and
-      tailscale_health_result.online_status
-    }}"
+      tailscale_health_result.online_status}}"
 
 - name: Update health results - Tailscale
   ansible.builtin.set_fact:
@@ -67,6 +84,7 @@
   ansible.builtin.debug:
     msg:
       - "🌐 Tailscale Health Check Results:"
+      - "  Installed: {{ tailscale_health_result.installed }}"
       - "  Service Active: {{ tailscale_health_result.service_active }}"
       - "  Authenticated: {{ tailscale_health_result.authenticated }}"
       - "  Has IP: {{ tailscale_health_result.has_ip }}"

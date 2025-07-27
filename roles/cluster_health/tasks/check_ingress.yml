@@ -86,8 +86,7 @@
       ingress_health_result.ingress_service_accessible and
       (not (enable_cert_manager | default(true)) or 
        (ingress_health_result.cert_manager_namespace_exists and 
-        ingress_health_result.cert_manager_running))
-    }}"
+        ingress_health_result.cert_manager_running))}}"
 
 - name: Update health results - Ingress System
   ansible.builtin.set_fact:

@@ -60,8 +60,7 @@
     helm_overall_healthy: "{{
       helm_health_result.binary_installed and
       helm_health_result.version_readable and
-      helm_health_result.cluster_connectivity
-    }}"
+      helm_health_result.cluster_connectivity}}"
 
 - name: Update health results - Helm
   ansible.builtin.set_fact:

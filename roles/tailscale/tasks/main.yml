@@ -1,22 +1,4 @@
 ---
-- name: Read Tailscale auth key from local file
-  ansible.builtin.slurp:
-    src: "{{ playbook_dir }}/keys.txt"
-  register: keys_file
-  delegate_to: localhost
-  run_once: true
-  failed_when: false
-
-- name: Set Tailscale auth key
-  ansible.builtin.set_fact:
-    tailscale_authkey: "{{ 
-      tailscale_authkey | default(
-        (keys_file.content | b64decode | split('\n'))[0] | trim
-        if keys_file.content is defined 
-        else lookup('env', 'TAILSCALE_AUTHKEY') 
-      )
-    }}"
-
 - name: Run Tailscale health check
   ansible.builtin.include_role:
     name: cluster_health
@@ -43,7 +25,9 @@
         cleanup_helm: false
         cleanup_dashboard: false
         cleanup_ingress_system: false
-  when: not (health_results.tailscale.healthy | default(false))
+  when: 
+    - not (health_results.tailscale.healthy | default(false))
+    - health_results.tailscale.details.installed | default(false)
 
 - name: Install Tailscale dependencies
   ansible.builtin.apt:
@@ -89,27 +73,60 @@
     state: present
     timeout: 60
 
-- name: Check if already authenticated to Tailscale
-  ansible.builtin.command: tailscale status --json
-  register: tailscale_status_check
+- name: Check if Tailscale is installed
+  ansible.builtin.command: which tailscale
+  register: tailscale_installed
+  become: true
   failed_when: false
   changed_when: false
 
+- name: Check if already authenticated to Tailscale
+  ansible.builtin.command: tailscale status --json
+  register: tailscale_status_check
+  become: true
+  failed_when: false
+  changed_when: false
+  when: tailscale_installed.rc == 0
+
 - name: Parse Tailscale status
   ansible.builtin.set_fact:
-    tailscale_authenticated: "{{ (tailscale_status_check.rc == 0) and ((tailscale_status_check.stdout | from_json).BackendState == 'Running') }}"
-  when: tailscale_status_check.rc == 0
+    tailscale_authenticated: "{{ tailscale_installed.rc == 0 and tailscale_status_check is defined and tailscale_status_check.rc is defined and tailscale_status_check.rc == 0 and tailscale_status_check.stdout is defined and tailscale_status_check.stdout and (tailscale_status_check.stdout | from_json).BackendState == 'Running' }}"
+
+- name: Debug - Check auth key status
+  ansible.builtin.debug:
+    msg: 
+      - "Tailscale authenticated: {{ tailscale_authenticated | default(false) }}"
+      - "Auth key defined: {{ tailscale_authkey is defined }}"
+      - "Auth key length: {{ tailscale_authkey | length if tailscale_authkey is defined else 'N/A' }}"
+      - "Auth key prefix: {{ tailscale_authkey[:10] + '...' if tailscale_authkey is defined and tailscale_authkey | length > 10 else 'N/A' }}"
+  when: not (tailscale_authenticated | default(false))
+
+- name: Verify Tailscale auth key is set
+  ansible.builtin.fail:
+    msg: "Tailscale auth key is not set. Please set TAILSCALE_AUTHKEY environment variable."
+  when: 
+    - not (tailscale_authenticated | default(false))
+    - tailscale_authkey is not defined or tailscale_authkey | length == 0
 
 - name: Connect to Tailscale if not authenticated
-  ansible.builtin.command:
-    cmd: tailscale up --authkey={{ tailscale_auth_key }} --accept-routes
+  ansible.builtin.shell: |
+    timeout 20 tailscale up --auth-key={{ tailscale_authkey }} --accept-routes 2>&1 || echo "Command timed out or failed"
+  become: true
   when: not (tailscale_authenticated | default(false))
-  vars:
-    tailscale_auth_key: "{{ tailscale_authkey }}"
+  register: tailscale_up_result
+  failed_when: false
+
+- name: Check Tailscale connection result
+  ansible.builtin.fail:
+    msg: "Failed to connect to Tailscale. Output: {{ tailscale_up_result.stdout }}. Please check if the auth key is valid and not expired."
+  when: 
+    - not (tailscale_authenticated | default(false))
+    - tailscale_up_result.rc != 0 or 'Command timed out' in tailscale_up_result.stdout
 
 - name: Wait for Tailscale to connect
   ansible.builtin.command: tailscale status --json
   register: tailscale_connect_status
+  become: true
   until: (tailscale_connect_status.stdout | from_json).BackendState == 'Running'
   retries: 30
   delay: 2
@@ -118,6 +135,7 @@
 - name: Get Tailscale IP address
   ansible.builtin.command: tailscale ip -4
   register: tailscale_ip_result
+  become: true
   changed_when: false
 
 - name: Set internal IP fact

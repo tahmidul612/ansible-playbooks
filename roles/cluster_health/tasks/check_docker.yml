@@ -48,8 +48,7 @@
       docker_health_result.service_active and
       docker_health_result.cri_service_active and
       docker_health_result.daemon_responsive and
-      docker_health_result.cri_socket_exists
-    }}"
+      docker_health_result.cri_socket_exists}}"
 
 - name: Update health results - Docker
   ansible.builtin.set_fact:

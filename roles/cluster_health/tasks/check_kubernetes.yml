@@ -83,8 +83,7 @@
       kubernetes_health_result.kubeconfig_exists and
       kubernetes_health_result.cluster_accessible and
       kubernetes_health_result.node_ready and
-      kubernetes_health_result.system_pods_healthy
-    }}"
+      kubernetes_health_result.system_pods_healthy}}"
 
 - name: Update health results - Kubernetes
   ansible.builtin.set_fact:

@@ -38,8 +38,7 @@
         (health_results.tailscale.healthy | default(false)) and 
         (health_results.kubernetes.healthy | default(true)) and
         (health_results.helm.healthy | default(true)) and
-        (health_results.ingress.healthy | default(true))
-      }}"
+        (health_results.ingress.healthy | default(true))}}"
       components: "{{ health_results }}"
 
 - name: Display health summary
