@@ -2,11 +2,8 @@
 # Public IP Detection for MetalLB External Access
 
 - name: Detect public IP from current host
-  ansible.builtin.uri:
-    url: "https://{{ public_ip_detection_service }}"
-    method: GET
-    return_content: true
-    timeout: 10
+  ansible.builtin.shell: |
+    curl -s https://{{ public_ip_detection_service }}/ip || curl -s https://api.ipify.org || curl -s https://icanhazip.com
   register: current_host_public_ip
   failed_when: false
   changed_when: false
@@ -14,20 +11,18 @@
 
 - name: Set current host public IP fact
   ansible.builtin.set_fact:
-    current_public_ip: "{{ current_host_public_ip.content | trim }}"
+    current_public_ip: "{{ current_host_public_ip.stdout | trim }}"
   when: 
     - use_public_ips | default(false)
-    - current_host_public_ip.status == 200
-    - current_host_public_ip.content is defined
+    - current_host_public_ip.rc == 0
+    - current_host_public_ip.stdout is defined
+    - current_host_public_ip.stdout | trim | regex_search('^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$')
 
 - name: Gather public IPs from all nodes in cluster
   block:
     - name: Get public IP from each node
-      ansible.builtin.uri:
-        url: "https://{{ public_ip_detection_service }}"
-        method: GET
-        return_content: true
-        timeout: 10
+      ansible.builtin.shell: |
+        curl -s https://{{ public_ip_detection_service }}/ip || curl -s https://api.ipify.org || curl -s https://icanhazip.com
       register: node_public_ip_result
       failed_when: false
       changed_when: false
@@ -39,8 +34,11 @@
         all_public_ips: |
           {% set public_ips = [] %}
           {% for result in node_public_ip_result.results %}
-          {% if result.status == 200 and result.content is defined %}
-          {% set _ = public_ips.append(result.content | trim) %}
+          {% if result.rc == 0 and result.stdout is defined %}
+          {% set ip_address = result.stdout | trim %}
+          {% if ip_address | regex_search('^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$') %}
+          {% set _ = public_ips.append(ip_address) %}
+          {% endif %}
           {% endif %}
           {% endfor %}
           {{ public_ips | unique | list }}
