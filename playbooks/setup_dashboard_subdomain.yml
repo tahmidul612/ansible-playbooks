@@ -67,14 +67,13 @@
           - "Cluster nodes: {{ cluster_check.stdout_lines | length - 1 }}"
 
   roles:
-    - role: nginx_ingress
-      tags: [ingress]
-    
-    - role: cert_manager
-      tags: [cert-manager]
-    
-    - role: dashboard_ingress
-      tags: [dashboard-ingress]
+    - role: ingress_system
+      vars:
+        enable_cert_manager: true
+        configure_dashboard_ingress: true
+        dashboard_domain: "{{ dashboard_domain }}"
+        letsencrypt_email: "{{ certbot_email }}"
+      tags: [ingress, cert-manager, dashboard-ingress]
 
   post_tasks:
     - name: Display final instructions
