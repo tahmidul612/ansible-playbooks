@@ -66,7 +66,7 @@
 
     - name: Add Kubernetes GPG key (new method)
       shell: |
-        curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/Release.key -o /etc/apt/keyrings/kubernetes-apt-keyring.asc
+        curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_major_minor_version }}/deb/Release.key -o /etc/apt/keyrings/kubernetes-apt-keyring.asc
         chmod 644 /etc/apt/keyrings/kubernetes-apt-keyring.asc
       become: yes
       args:
@@ -74,7 +74,7 @@
 
     - name: Add Kubernetes repository (new format)
       apt_repository:
-        repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.asc] https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/ /"
+        repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.asc] https://pkgs.k8s.io/core:/stable:/v{{ k8s_major_minor_version }}/deb/ /"
         state: present
         filename: kubernetes
       become: yes
@@ -93,9 +93,9 @@
     - name: Install Kubernetes components
       apt:
         name:
-          - "kubelet={{ k8s_version }}*"
-          - "kubeadm={{ k8s_version }}*"
-          - "kubectl={{ k8s_version }}*"
+          - "kubelet={{ k8s_major_minor_version }}*"
+          - "kubeadm={{ k8s_major_minor_version }}*"
+          - "kubectl={{ k8s_major_minor_version }}*"
         state: present
         allow_downgrade: yes
         allow_change_held_packages: yes
