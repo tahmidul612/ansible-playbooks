@@ -15,6 +15,32 @@
         fail_msg: "Purge operation requires confirmation. Run with -e confirm_purge=true"
         success_msg: "Purge operation confirmed. Proceeding with complete removal..."
 
+    - name: Display purge warning
+      debug:
+        msg:
+          - "WARNING: This will completely remove Kubernetes and Docker from all systems"
+          - "All data, configurations, and packages will be permanently deleted"
+          - "This action cannot be undone!"
+          - ""
+          - "Starting purge in 5 seconds..."
+
+    - name: Pause for safety
+      pause:
+        seconds: 5
+
+    - name: Reset Kubernetes cluster using kubeadm (if available)
+      shell: |
+        if command -v kubeadm &> /dev/null; then
+          # Try with cri-dockerd socket first
+          kubeadm reset --force --cri-socket=unix:///var/run/cri-dockerd.sock 2>/dev/null || \
+          # Fallback to regular reset
+          kubeadm reset --force 2>/dev/null || \
+          # Final fallback
+          kubeadm reset -f 2>/dev/null || true
+        fi
+      failed_when: false
+      changed_when: true
+
     - name: Stop and disable Kubernetes services
       systemd:
         name: "{{ item }}"
@@ -41,11 +67,9 @@
         - containerd
         - cri-docker
         - cri-docker.socket
+        - cri-dockerd
+        - cri-dockerd.socket
 
-    - name: Reset kubeadm if installed
-      command: kubeadm reset -f
-      failed_when: false
-      changed_when: true
 
     - name: Remove all Kubernetes packages
       apt:
@@ -80,35 +104,39 @@
 
     - name: Find and remove all APT sources related to Kubernetes
       shell: |
-        find /etc/apt/sources.list.d/ -type f \( -name '*kubernetes*' -o -name '*k8s*' -o -name '*kube*' \) -delete
-        find /etc/apt/sources.list.d/ -type f -exec grep -l "kubernetes\|k8s\|pkgs.k8s.io\|apt.kubernetes.io" {} \; -delete
+        find /etc/apt/sources.list.d/ -type f \( -name '*kubernetes*' -o -name '*k8s*' -o -name '*kube*' \) -delete 2>/dev/null || true
+        find /etc/apt/sources.list.d/ -type f -exec grep -l "kubernetes\|k8s\|pkgs.k8s.io\|apt.kubernetes.io" {} \; -delete 2>/dev/null || true
       changed_when: true
+      failed_when: false
 
     - name: Find and remove all APT sources related to Docker
       shell: |
-        find /etc/apt/sources.list.d/ -type f \( -name '*docker*' -o -name '*containerd*' \) -delete
-        find /etc/apt/sources.list.d/ -type f -exec grep -l "docker\|download.docker.com" {} \; -delete
+        find /etc/apt/sources.list.d/ -type f \( -name '*docker*' -o -name '*containerd*' \) -delete 2>/dev/null || true
+        find /etc/apt/sources.list.d/ -type f -exec grep -l "docker\|download.docker.com" {} \; -delete 2>/dev/null || true
       changed_when: true
+      failed_when: false
 
     - name: Remove Kubernetes keyrings and GPG keys
       shell: |
         # Remove from modern keyring location
-        find /etc/apt/keyrings/ -type f \( -name '*kubernetes*' -o -name '*k8s*' -o -name '*kube*' \) -delete
-        find /usr/share/keyrings/ -type f \( -name '*kubernetes*' -o -name '*k8s*' -o -name '*kube*' \) -delete
+        find /etc/apt/keyrings/ -type f \( -name '*kubernetes*' -o -name '*k8s*' -o -name '*kube*' \) -delete 2>/dev/null || true
+        find /usr/share/keyrings/ -type f \( -name '*kubernetes*' -o -name '*k8s*' -o -name '*kube*' \) -delete 2>/dev/null || true
         
         # Remove from apt-key (legacy)
-        apt-key list | grep -i -E "kubernetes|google|k8s" | grep -oE "[0-9A-F]{8}" | xargs -I {} apt-key del {} 2>/dev/null || true
+        apt-key list 2>/dev/null | grep -i -E "kubernetes|google|k8s" | grep -oE "[0-9A-F]{8}" | xargs -I {} apt-key del {} 2>/dev/null || true
       changed_when: true
+      failed_when: false
 
     - name: Remove Docker keyrings and GPG keys
       shell: |
         # Remove from modern keyring location
-        find /etc/apt/keyrings/ -type f \( -name '*docker*' \) -delete
-        find /usr/share/keyrings/ -type f \( -name '*docker*' \) -delete
+        find /etc/apt/keyrings/ -type f \( -name '*docker*' \) -delete 2>/dev/null || true
+        find /usr/share/keyrings/ -type f \( -name '*docker*' \) -delete 2>/dev/null || true
         
         # Remove from apt-key (legacy)
-        apt-key list | grep -i "docker" | grep -oE "[0-9A-F]{8}" | xargs -I {} apt-key del {} 2>/dev/null || true
+        apt-key list 2>/dev/null | grep -i "docker" | grep -oE "[0-9A-F]{8}" | xargs -I {} apt-key del {} 2>/dev/null || true
       changed_when: true
+      failed_when: false
 
     - name: Remove Kubernetes directories
       file:
@@ -142,19 +170,21 @@
 
     - name: Remove Kubernetes systemd service files
       shell: |
-        find /etc/systemd/system/ -name '*kubelet*' -delete
-        find /etc/systemd/system/ -name '*kube*' -delete
-        find /lib/systemd/system/ -name '*kubelet*' -delete
-        find /lib/systemd/system/ -name '*kube*' -delete
+        find /etc/systemd/system/ -name '*kubelet*' -delete 2>/dev/null || true
+        find /etc/systemd/system/ -name '*kube*' -delete 2>/dev/null || true
+        find /lib/systemd/system/ -name '*kubelet*' -delete 2>/dev/null || true
+        find /lib/systemd/system/ -name '*kube*' -delete 2>/dev/null || true
       changed_when: true
+      failed_when: false
 
     - name: Remove Docker systemd service files
       shell: |
-        find /etc/systemd/system/ -name '*docker*' -delete
-        find /etc/systemd/system/ -name '*containerd*' -delete
-        find /lib/systemd/system/ -name '*docker*' -delete
-        find /lib/systemd/system/ -name '*containerd*' -delete
+        find /etc/systemd/system/ -name '*docker*' -delete 2>/dev/null || true
+        find /etc/systemd/system/ -name '*containerd*' -delete 2>/dev/null || true
+        find /lib/systemd/system/ -name '*docker*' -delete 2>/dev/null || true
+        find /lib/systemd/system/ -name '*containerd*' -delete 2>/dev/null || true
       changed_when: true
+      failed_when: false
 
     - name: Remove CNI plugins and binaries
       file:
