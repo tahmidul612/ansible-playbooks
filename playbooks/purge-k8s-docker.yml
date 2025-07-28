@@ -6,8 +6,15 @@
   
   vars:
     confirm_purge: false
+    # Enable all cleanup components for complete purge
+    cleanup_kubernetes: true
+    cleanup_docker: true
+    cleanup_helm: true
+    cleanup_dashboard: true
+    cleanup_ingress_system: true
+    cleanup_tailscale: false  # Keep false by default, enable with -e cleanup_tailscale=true
   
-  tasks:
+  pre_tasks:
     - name: Confirm purge operation
       assert:
         that:
@@ -22,250 +29,161 @@
           - "All data, configurations, and packages will be permanently deleted"
           - "This action cannot be undone!"
           - ""
+          - "Components to be removed:"
+          - "- Kubernetes: {{ cleanup_kubernetes }}"
+          - "- Docker: {{ cleanup_docker }}"
+          - "- Helm: {{ cleanup_helm }}"
+          - "- Dashboard: {{ cleanup_dashboard }}"
+          - "- Ingress: {{ cleanup_ingress_system }}"
+          - "- Tailscale: {{ cleanup_tailscale }}"
+          - ""
           - "Starting purge in 5 seconds..."
 
     - name: Pause for safety
       pause:
         seconds: 5
 
-    - name: Reset Kubernetes cluster using kubeadm (if available)
-      shell: |
-        if command -v kubeadm &> /dev/null; then
-          # Try with cri-dockerd socket first
-          kubeadm reset --force --cri-socket=unix:///var/run/cri-dockerd.sock 2>/dev/null || \
-          # Fallback to regular reset
-          kubeadm reset --force 2>/dev/null || \
-          # Final fallback
-          kubeadm reset -f 2>/dev/null || true
-        fi
-      failed_when: false
-      changed_when: true
+  tasks:
+    - name: Use cluster_cleanup role for comprehensive cleanup
+      include_role:
+        name: cluster_cleanup
+      vars:
+        # Force cleanup even if components appear not installed
+        force_cleanup: true
 
-    - name: Stop and disable Kubernetes services
-      systemd:
-        name: "{{ item }}"
-        state: stopped
-        enabled: no
-      failed_when: false
-      loop:
-        - kubelet
-        - kube-proxy
-        - kube-apiserver
-        - kube-controller-manager
-        - kube-scheduler
-        - etcd
+    - name: Additional aggressive cleanup for complete purge
+      block:
+        - name: Kill any remaining Docker/Kubernetes processes
+          shell: |
+            # Kill all remaining processes
+            pkill -9 -f docker || true
+            pkill -9 -f dockerd || true
+            pkill -9 -f containerd || true
+            pkill -9 -f cri-dockerd || true
+            pkill -9 -f kubelet || true
+            pkill -9 -f kube-proxy || true
+            pkill -9 -f kube-apiserver || true
+            pkill -9 -f kube-controller || true
+            pkill -9 -f kube-scheduler || true
+            pkill -9 -f etcd || true
+            sleep 2
+          failed_when: false
+          changed_when: true
 
-    - name: Stop and disable Docker services
-      systemd:
-        name: "{{ item }}"
-        state: stopped
-        enabled: no
-      failed_when: false
-      loop:
-        - docker
-        - docker.socket
-        - containerd
-        - cri-docker
-        - cri-docker.socket
-        - cri-dockerd
-        - cri-dockerd.socket
+        - name: Unmount any remaining Docker/Kubernetes mounts
+          shell: |
+            # Unmount overlay filesystems
+            for mount in $(mount | grep overlay | awk '{print $3}'); do
+              umount -f "$mount" 2>/dev/null || true
+            done
+            # Unmount docker/containerd mounts
+            for mount in $(mount | grep -E '(docker|containerd|kubelet)' | awk '{print $3}'); do
+              umount -f "$mount" 2>/dev/null || true
+            done
+          failed_when: false
+          changed_when: true
 
-    - name: Kill all Docker processes
-      shell: |
-        # Kill all docker processes
-        pkill -9 docker || true
-        pkill -9 dockerd || true
-        pkill -9 containerd || true
-        pkill -9 cri-dockerd || true
-        # Wait for processes to die
-        sleep 2
-      failed_when: false
-      changed_when: true
+        - name: Remove all APT sources related to Kubernetes and Docker
+          shell: |
+            # Remove Kubernetes sources
+            find /etc/apt/sources.list.d/ -type f \( -name '*kubernetes*' -o -name '*k8s*' -o -name '*kube*' \) -delete 2>/dev/null || true
+            find /etc/apt/sources.list.d/ -type f -exec grep -l "kubernetes\|k8s\|pkgs.k8s.io\|apt.kubernetes.io" {} \; -delete 2>/dev/null || true
+            # Remove Docker sources
+            find /etc/apt/sources.list.d/ -type f \( -name '*docker*' -o -name '*containerd*' \) -delete 2>/dev/null || true
+            find /etc/apt/sources.list.d/ -type f -exec grep -l "docker\|download.docker.com" {} \; -delete 2>/dev/null || true
+          changed_when: true
+          failed_when: false
 
-    - name: Unmount Docker directories
-      shell: |
-        # Find and unmount any docker-related mounts
-        for mount in $(mount | grep -E '(docker|containerd)' | awk '{print $3}'); do
-          umount -f "$mount" 2>/dev/null || true
-        done
-        # Also unmount overlay filesystems
-        for mount in $(mount | grep overlay | awk '{print $3}'); do
-          umount -f "$mount" 2>/dev/null || true
-        done
-      failed_when: false
-      changed_when: true
+        - name: Remove all keyrings and GPG keys
+          shell: |
+            # Remove Kubernetes keyrings
+            find /etc/apt/keyrings/ -type f \( -name '*kubernetes*' -o -name '*k8s*' -o -name '*kube*' \) -delete 2>/dev/null || true
+            find /usr/share/keyrings/ -type f \( -name '*kubernetes*' -o -name '*k8s*' -o -name '*kube*' \) -delete 2>/dev/null || true
+            # Remove Docker keyrings
+            find /etc/apt/keyrings/ -type f \( -name '*docker*' \) -delete 2>/dev/null || true
+            find /usr/share/keyrings/ -type f \( -name '*docker*' \) -delete 2>/dev/null || true
+            # Remove from apt-key (legacy)
+            apt-key list 2>/dev/null | grep -i -E "kubernetes|google|k8s|docker" | grep -oE "[0-9A-F]{8}" | xargs -I {} apt-key del {} 2>/dev/null || true
+          changed_when: true
+          failed_when: false
 
+        - name: Remove any remaining runtime directories
+          shell: |
+            rm -rf /var/run/docker* 2>/dev/null || true
+            rm -rf /var/run/containerd* 2>/dev/null || true
+            rm -rf /var/run/cri-dockerd* 2>/dev/null || true
+            rm -rf /run/docker* 2>/dev/null || true
+            rm -rf /run/containerd* 2>/dev/null || true
+          failed_when: false
+          changed_when: true
 
-    - name: Remove all Kubernetes packages
-      apt:
-        name: "{{ item }}"
-        state: absent
-        purge: yes
-        autoremove: yes
-      loop:
-        - kubeadm
-        - kubectl
-        - kubelet
-        - kubernetes-cni
-        - kube*
-      failed_when: false
+        - name: Remove any remaining systemd service files
+          shell: |
+            # Kubernetes services
+            find /etc/systemd/system/ -name '*kubelet*' -delete 2>/dev/null || true
+            find /etc/systemd/system/ -name '*kube*' -delete 2>/dev/null || true
+            find /lib/systemd/system/ -name '*kubelet*' -delete 2>/dev/null || true
+            find /lib/systemd/system/ -name '*kube*' -delete 2>/dev/null || true
+            # Docker services
+            find /etc/systemd/system/ -name '*docker*' -delete 2>/dev/null || true
+            find /etc/systemd/system/ -name '*containerd*' -delete 2>/dev/null || true
+            find /lib/systemd/system/ -name '*docker*' -delete 2>/dev/null || true
+            find /lib/systemd/system/ -name '*containerd*' -delete 2>/dev/null || true
+          changed_when: true
+          failed_when: false
 
-    - name: Remove all Docker packages
-      apt:
-        name: "{{ item }}"
-        state: absent
-        purge: yes
-        autoremove: yes
-      loop:
-        - docker-ce
-        - docker-ce-cli
-        - containerd.io
-        - docker-compose
-        - docker-compose-plugin
-        - docker-buildx-plugin
-        - docker*
-        - cri-dockerd
-      failed_when: false
+        - name: Remove any remaining binaries
+          file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /usr/local/bin/kubectl
+            - /usr/local/bin/kubeadm
+            - /usr/local/bin/kubelet
+            - /usr/local/bin/helm
+            - /usr/local/bin/cri-dockerd
+          failed_when: false
 
-    - name: Find and remove all APT sources related to Kubernetes
-      shell: |
-        find /etc/apt/sources.list.d/ -type f \( -name '*kubernetes*' -o -name '*k8s*' -o -name '*kube*' \) -delete 2>/dev/null || true
-        find /etc/apt/sources.list.d/ -type f -exec grep -l "kubernetes\|k8s\|pkgs.k8s.io\|apt.kubernetes.io" {} \; -delete 2>/dev/null || true
-      changed_when: true
-      failed_when: false
+        - name: Clean iptables rules
+          shell: |
+            # Clean Kubernetes rules
+            iptables-save | grep -v KUBE | iptables-restore || true
+            ip6tables-save | grep -v KUBE | ip6tables-restore || true
+            # Clean Docker rules
+            iptables-save | grep -v DOCKER | iptables-restore || true
+            ip6tables-save | grep -v DOCKER | ip6tables-restore || true
+            # Flush remaining rules
+            iptables -F && iptables -t nat -F && iptables -t mangle -F && iptables -X || true
+            ip6tables -F && ip6tables -t nat -F && ip6tables -t mangle -F && ip6tables -X || true
+          failed_when: false
+          changed_when: true
 
-    - name: Find and remove all APT sources related to Docker
-      shell: |
-        find /etc/apt/sources.list.d/ -type f \( -name '*docker*' -o -name '*containerd*' \) -delete 2>/dev/null || true
-        find /etc/apt/sources.list.d/ -type f -exec grep -l "docker\|download.docker.com" {} \; -delete 2>/dev/null || true
-      changed_when: true
-      failed_when: false
+        - name: Remove network interfaces
+          shell: |
+            # Remove Docker/Kubernetes created interfaces
+            ip link | grep -E "docker0|cni0|flannel|cali|veth|weave|tunl|vxlan" | awk -F: '{print $2}' | xargs -I {} ip link delete {} 2>/dev/null || true
+          failed_when: false
+          changed_when: true
 
-    - name: Remove Kubernetes keyrings and GPG keys
-      shell: |
-        # Remove from modern keyring location
-        find /etc/apt/keyrings/ -type f \( -name '*kubernetes*' -o -name '*k8s*' -o -name '*kube*' \) -delete 2>/dev/null || true
-        find /usr/share/keyrings/ -type f \( -name '*kubernetes*' -o -name '*k8s*' -o -name '*kube*' \) -delete 2>/dev/null || true
-        
-        # Remove from apt-key (legacy)
-        apt-key list 2>/dev/null | grep -i -E "kubernetes|google|k8s" | grep -oE "[0-9A-F]{8}" | xargs -I {} apt-key del {} 2>/dev/null || true
-      changed_when: true
-      failed_when: false
+        - name: Remove any remaining packages with wildcard
+          apt:
+            name: "{{ item }}"
+            state: absent
+            purge: yes
+            autoremove: yes
+          loop:
+            - "kube*"
+            - "docker*"
+            - "containerd*"
+          failed_when: false
 
-    - name: Remove Docker keyrings and GPG keys
-      shell: |
-        # Remove from modern keyring location
-        find /etc/apt/keyrings/ -type f \( -name '*docker*' \) -delete 2>/dev/null || true
-        find /usr/share/keyrings/ -type f \( -name '*docker*' \) -delete 2>/dev/null || true
-        
-        # Remove from apt-key (legacy)
-        apt-key list 2>/dev/null | grep -i "docker" | grep -oE "[0-9A-F]{8}" | xargs -I {} apt-key del {} 2>/dev/null || true
-      changed_when: true
-      failed_when: false
+        - name: Update APT cache after cleanup
+          apt:
+            update_cache: yes
 
-    - name: Remove Kubernetes directories
-      file:
-        path: "{{ item }}"
-        state: absent
-      loop:
-        - /etc/kubernetes
-        - /var/lib/kubelet
-        - /var/lib/kube-proxy
-        - /var/lib/etcd
-        - /etc/cni
-        - /opt/cni
-        - /var/lib/cni
-        - /var/run/kubernetes
-        - /root/.kube
-        - "/home/{{ ansible_user }}/.kube"
-
-    - name: Remove Docker runtime directories
-      shell: |
-        # Remove runtime directories forcefully
-        rm -rf /var/run/docker* 2>/dev/null || true
-        rm -rf /var/run/containerd* 2>/dev/null || true
-        rm -rf /var/run/cri-dockerd* 2>/dev/null || true
-      failed_when: false
-      changed_when: true
-
-    - name: Remove Docker directories
-      file:
-        path: "{{ item }}"
-        state: absent
-      failed_when: false
-      loop:
-        - /var/lib/docker
-        - /var/lib/containerd
-        - /etc/docker
-        - /etc/containerd
-
-    - name: Remove Kubernetes systemd service files
-      shell: |
-        find /etc/systemd/system/ -name '*kubelet*' -delete 2>/dev/null || true
-        find /etc/systemd/system/ -name '*kube*' -delete 2>/dev/null || true
-        find /lib/systemd/system/ -name '*kubelet*' -delete 2>/dev/null || true
-        find /lib/systemd/system/ -name '*kube*' -delete 2>/dev/null || true
-      changed_when: true
-      failed_when: false
-
-    - name: Remove Docker systemd service files
-      shell: |
-        find /etc/systemd/system/ -name '*docker*' -delete 2>/dev/null || true
-        find /etc/systemd/system/ -name '*containerd*' -delete 2>/dev/null || true
-        find /lib/systemd/system/ -name '*docker*' -delete 2>/dev/null || true
-        find /lib/systemd/system/ -name '*containerd*' -delete 2>/dev/null || true
-      changed_when: true
-      failed_when: false
-
-    - name: Remove CNI plugins and binaries
-      file:
-        path: "{{ item }}"
-        state: absent
-      loop:
-        - /opt/cni/bin
-        - /usr/local/bin/kubectl
-        - /usr/local/bin/kubeadm
-        - /usr/local/bin/kubelet
-        - /usr/local/bin/helm
-
-    - name: Remove Docker group
-      group:
-        name: docker
-        state: absent
-
-    - name: Clean iptables rules (Kubernetes)
-      shell: |
-        iptables -F
-        iptables -t nat -F
-        iptables -t mangle -F
-        iptables -X
-        iptables-save | grep -v KUBE | iptables-restore
-      failed_when: false
-      changed_when: true
-
-    - name: Clean ip6tables rules (Kubernetes)
-      shell: |
-        ip6tables -F
-        ip6tables -t nat -F
-        ip6tables -t mangle -F
-        ip6tables -X
-        ip6tables-save | grep -v KUBE | ip6tables-restore
-      failed_when: false
-      changed_when: true
-
-    - name: Remove network interfaces created by Docker/Kubernetes
-      shell: |
-        ip link | grep -E "docker0|cni0|flannel|cali|veth" | awk -F: '{print $2}' | xargs -I {} ip link delete {} 2>/dev/null || true
-      failed_when: false
-      changed_when: true
-
-    - name: Update APT cache after cleanup
-      apt:
-        update_cache: yes
-
-    - name: Reload systemd daemon
-      systemd:
-        daemon_reload: yes
+        - name: Reload systemd daemon
+          systemd:
+            daemon_reload: yes
 
     - name: Display cleanup summary
       debug:
@@ -274,5 +192,8 @@
           - "All packages, configurations, and data have been removed"
           - "APT sources and keyrings have been cleaned"
           - "Network interfaces and iptables rules have been reset"
+          - ""
+          - "Cleanup results per host:"
+          - "{{ final_cleanup_report | default('No report available') }}"
           - ""
           - "IMPORTANT: System reboot is recommended to ensure complete cleanup"
