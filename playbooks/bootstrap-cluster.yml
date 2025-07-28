@@ -42,6 +42,22 @@
       include_role:
         name: k8s_master
 
+- name: Join worker nodes
+  hosts: k8s_workers
+  become: yes
+  gather_facts: yes
+  
+  tasks:
+    - name: Join workers to cluster
+      include_role:
+        name: k8s_worker
+
+- name: Deploy cluster components
+  hosts: k8s_master
+  become: yes
+  gather_facts: yes
+  
+  tasks:
     - name: Install MetalLB load balancer
       include_role:
         name: metallb
@@ -56,16 +72,6 @@
       include_role:
         name: nginx_ingress
       when: nginx_ingress_enabled | default(true)
-
-- name: Join worker nodes
-  hosts: k8s_workers
-  become: yes
-  gather_facts: yes
-  
-  tasks:
-    - name: Join workers to cluster
-      include_role:
-        name: k8s_worker
 
 - name: Post-deployment validation
   hosts: k8s_master[0]

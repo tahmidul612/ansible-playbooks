@@ -32,19 +32,45 @@
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
-    - name: Wait for MetalLB pods to be ready
+    - name: Wait for worker nodes to be ready
+      shell: |
+        kubectl get nodes --no-headers | grep -v control-plane | grep Ready | wc -l
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: ready_workers
+      until: ready_workers.stdout | int >= 1
+      retries: 60
+      delay: 10
+      
+    - name: Wait for MetalLB controller to be ready
       kubernetes.core.k8s_info:
         api_version: v1
         kind: Pod
         namespace: metallb-system
         label_selectors:
-          - app=metallb
+          - component=controller
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      register: metallb_pods
+      register: controller_pods
       until: 
-        - metallb_pods.resources | length > 0
-        - metallb_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length == metallb_pods.resources | length
+        - controller_pods.resources | length > 0
+        - controller_pods.resources | selectattr('status.phase', 'defined') | selectattr('status.phase', 'equalto', 'Running') | list | length == controller_pods.resources | length
+      retries: 30
+      delay: 10
+
+    - name: Wait for MetalLB speaker to be ready
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Pod
+        namespace: metallb-system
+        label_selectors:
+          - component=speaker
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: speaker_pods
+      until: 
+        - speaker_pods.resources | length > 0
+        - speaker_pods.resources | selectattr('status.phase', 'defined') | selectattr('status.phase', 'equalto', 'Running') | list | length == speaker_pods.resources | length
       retries: 30
       delay: 10
 
