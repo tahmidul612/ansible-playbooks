@@ -144,6 +144,14 @@
         mode: '0644'
       become: yes
 
+    - name: Check if MetalLB resources already exist
+      shell: |
+        kubectl get ipaddresspool default-pool -n metallb-system 2>/dev/null || echo "not found"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: existing_pool
+      changed_when: false
+
     - name: Try to apply MetalLB configuration using kubectl
       shell: |
         kubectl apply -f /tmp/metallb-config.yaml 2>&1 || true
@@ -151,9 +159,17 @@
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       register: config_result
       changed_when: "'created' in config_result.stdout or 'configured' in config_result.stdout"
+      when: "'not found' in existing_pool.stdout"
+
+    - name: Display configuration result
+      debug:
+        var: config_result.stdout_lines
+      when: config_result is defined
 
     - name: If webhook fails, check for webhook timeout
-      when: "'webhook' in config_result.stdout"
+      when: 
+        - config_result is defined
+        - "'webhook' in config_result.stdout"
       block:
         - name: Debug webhook issue
           debug:
@@ -161,10 +177,13 @@
         
         - name: Get MetalLB controller logs
           shell: |
-            kubectl logs -n metallb-system -l component=controller --tail=50
+            kubectl logs -n metallb-system deployment/controller --tail=50 2>/dev/null || \
+            kubectl logs -n metallb-system -l component=controller --tail=50 2>/dev/null || \
+            echo "Unable to retrieve controller logs"
           environment:
             KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
           register: controller_logs
+          failed_when: false
           
         - name: Display controller logs
           debug:
