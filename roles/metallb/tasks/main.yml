@@ -74,6 +74,34 @@
       retries: 30
       delay: 10
 
+    - name: Wait for MetalLB webhook service to be ready
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Service
+        name: webhook-service
+        namespace: metallb-system
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: webhook_service
+      until: webhook_service.resources | length > 0
+      retries: 30
+      delay: 10
+
+    - name: Wait for webhook endpoint to be available
+      shell: |
+        kubectl get endpoints webhook-service -n metallb-system -o jsonpath='{.subsets[*].addresses[*].ip}' | grep -q .
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: webhook_endpoint
+      until: webhook_endpoint.rc == 0
+      retries: 30
+      delay: 10
+      failed_when: false
+
+    - name: Additional wait for webhook to be fully ready
+      pause:
+        seconds: 30
+
     - name: Detect IP range for MetalLB pool
       set_fact:
         metallb_pool_ips: "{{ metallb_ip_range }}"
@@ -92,6 +120,10 @@
               - "{{ metallb_pool_ips }}"
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: ippool_result
+      retries: 3
+      delay: 10
+      until: ippool_result is succeeded
 
     - name: Create MetalLB L2Advertisement
       kubernetes.core.k8s:
