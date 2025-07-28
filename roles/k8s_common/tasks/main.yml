@@ -69,6 +69,8 @@
         url: https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/Release.key
         dest: /etc/apt/keyrings/kubernetes-apt-keyring.asc
         mode: '0644'
+        force: true
+        follow_redirects: all
       become: yes
 
     - name: Add Kubernetes repository (new format)
