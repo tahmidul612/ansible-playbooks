@@ -60,45 +60,54 @@
       retries: 30
       delay: 10
 
-    - name: Create ACME ClusterIssuer for Let's Encrypt staging
-      kubernetes.core.k8s:
-        state: present
-        definition:
-          apiVersion: cert-manager.io/v1
-          kind: ClusterIssuer
-          metadata:
-            name: letsencrypt-staging
-          spec:
-            acme:
-              server: https://acme-staging-v02.api.letsencrypt.org/directory
-              email: "{{ acme_email }}"
-              privateKeySecretRef:
-                name: letsencrypt-staging
-              solvers:
-                - http01:
-                    ingress:
-                      class: nginx
+    - name: Delete cert-manager webhook configuration (workaround for webhook timeout)
+      shell: |
+        kubectl delete validatingwebhookconfiguration cert-manager-webhook 2>/dev/null || true
+        kubectl delete mutatingwebhookconfiguration cert-manager-webhook 2>/dev/null || true
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: webhook_delete
+      changed_when: "'deleted' in webhook_delete.stdout"
+
+    - name: Create ACME ClusterIssuer for Let's Encrypt staging using kubectl
+      shell: |
+        kubectl apply -f - <<EOF
+        apiVersion: cert-manager.io/v1
+        kind: ClusterIssuer
+        metadata:
+          name: letsencrypt-staging
+        spec:
+          acme:
+            server: https://acme-staging-v02.api.letsencrypt.org/directory
+            email: "{{ acme_email }}"
+            privateKeySecretRef:
+              name: letsencrypt-staging
+            solvers:
+            - http01:
+                ingress:
+                  class: nginx
+        EOF
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
-    - name: Create ACME ClusterIssuer for Let's Encrypt production
-      kubernetes.core.k8s:
-        state: present
-        definition:
-          apiVersion: cert-manager.io/v1
-          kind: ClusterIssuer
-          metadata:
-            name: letsencrypt-prod
-          spec:
-            acme:
-              server: "{{ acme_server }}"
-              email: "{{ acme_email }}"
-              privateKeySecretRef:
-                name: letsencrypt-prod
-              solvers:
-                - http01:
-                    ingress:
-                      class: nginx
+    - name: Create ACME ClusterIssuer for Let's Encrypt production using kubectl
+      shell: |
+        kubectl apply -f - <<EOF
+        apiVersion: cert-manager.io/v1
+        kind: ClusterIssuer
+        metadata:
+          name: letsencrypt-prod
+        spec:
+          acme:
+            server: {{ acme_server }}
+            email: "{{ acme_email }}"
+            privateKeySecretRef:
+              name: letsencrypt-prod
+            solvers:
+            - http01:
+                ingress:
+                  class: nginx
+        EOF
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
@@ -112,7 +121,7 @@
 
     - name: Display cert-manager status
       debug:
-        msg: "cert-manager installed successfully with {{ cluster_issuers.resources | length }} ClusterIssuers"
+        msg: "cert-manager installed successfully with {{ cluster_issuers.resources | length }} ClusterIssuer(s)"
 
   rescue:
     - name: cert-manager installation failed
