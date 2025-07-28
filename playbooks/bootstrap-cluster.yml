@@ -1,0 +1,111 @@
+---
+- name: Bootstrap production Kubernetes cluster
+  hosts: k8s_cluster
+  become: yes
+  gather_facts: yes
+  serial: "{{ k8s_worker_batch_size | default(2) }}"
+  
+  pre_tasks:
+    - name: Validate inventory configuration
+      assert:
+        that:
+          - groups['k8s_master'] | length >= 1
+          - groups['k8s_workers'] | length >= 1
+          - k8s_version is defined
+          - container_runtime == 'docker'
+        fail_msg: "Invalid inventory configuration. Check hosts.yml and group_vars."
+
+  tasks:
+    - name: Setup Tailscale for inter-node connectivity
+      include_role:
+        name: tailscale
+      when: tailscale_enabled | default(true)
+
+    - name: Discover IP addresses
+      include_role:
+        name: discover_ip
+
+    - name: Setup prerequisites on all nodes
+      include_role:
+        name: k8s_prerequisites
+
+    - name: Install common Kubernetes components
+      include_role:
+        name: k8s_common
+
+- name: Initialize master node
+  hosts: k8s_master
+  become: yes
+  gather_facts: yes
+  
+  tasks:
+    - name: Initialize Kubernetes cluster
+      include_role:
+        name: k8s_master
+
+    - name: Install MetalLB load balancer
+      include_role:
+        name: metallb
+      when: metallb_enabled | default(true)
+
+    - name: Install cert-manager
+      include_role:
+        name: cert_manager
+      when: cert_manager_enabled | default(true)
+
+    - name: Install NGINX Ingress Controller
+      include_role:
+        name: nginx_ingress
+      when: nginx_ingress_enabled | default(true)
+
+- name: Join worker nodes
+  hosts: k8s_workers
+  become: yes
+  gather_facts: yes
+  serial: "{{ k8s_worker_batch_size | default(2) }}"
+  
+  tasks:
+    - name: Join workers to cluster
+      include_role:
+        name: k8s_worker
+
+- name: Post-deployment validation
+  hosts: k8s_master[0]
+  gather_facts: no
+  
+  tasks:
+    - name: Wait for all nodes to be ready
+      shell: |
+        kubectl get nodes --no-headers | grep -v Ready || echo "Some nodes not ready"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: nodes_status
+      until: "'NotReady' not in nodes_status.stdout"
+      retries: 20
+      delay: 15
+
+    - name: Display cluster status
+      shell: kubectl get nodes -o wide
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: cluster_nodes
+
+    - name: Show cluster information
+      debug:
+        msg: "{{ cluster_nodes.stdout_lines }}"
+
+    - name: Display MetalLB and Ingress status
+      shell: |
+        echo "=== MetalLB Status ==="
+        kubectl get pods -n metallb-system
+        echo "=== Ingress Controller Status ==="
+        kubectl get pods -n ingress-nginx
+        echo "=== cert-manager Status ==="
+        kubectl get pods -n cert-manager
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: services_status
+
+    - name: Show services status
+      debug:
+        msg: "{{ services_status.stdout_lines }}"

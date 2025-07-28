@@ -1,0 +1,18 @@
+---
+# Worker node specific configuration
+node_role: worker
+public_ip: "{{ ansible_host }}"  # Set this to actual public IP for domain access
+
+# Resource allocation for worker node
+memory_gb: 8
+cpu_cores: 4
+
+# Worker-specific configuration
+max_pods: 110
+worker_labels:
+  - "workload=general"
+  - "zone=az1"
+
+# Domain mappings (override in production)
+hosted_domains:
+  - doc-director.{{ base_domain }}
