@@ -1,17 +1,16 @@
-# Ansible Kubernetes Deployment
+# Cloud-Agnostic Production Kubernetes Cluster
 
-This project provides a comprehensive set of Ansible playbooks and roles to deploy a production-ready, self-healing Kubernetes cluster on Azure VMs with Docker as the container runtime and Tailscale for secure networking.
+This Ansible project provisions a production-ready, cloud-agnostic Kubernetes cluster on existing Azure VMs using kubeadm, with MetalLB load balancing, cert-manager for TLS automation, and nginx-ingress for HTTP routing.
 
-## Features
+## Architecture Overview
 
-- **Idempotent Installation**: Automatically detects and repairs unhealthy components
-- **Health Checks**: Built-in health monitoring for Docker, Tailscale, and Kubernetes
-- **Self-Healing**: Automatic cleanup and reinstallation of failed components
-- **Modular Design**: Separate roles for each component with cleanup capabilities
-- **Validation**: Comprehensive validation and smoke testing playbooks
-- **Error Handling**: Robust retry logic and error recovery
-- **Helm Integration**: Automatic Helm installation with Kubernetes deployment
-- **Dashboard Support**: Optional Kubernetes Dashboard with secure token-based access
+- **Container Runtime**: Docker with cri-dockerd (no containerd dependency)
+- **Kubernetes**: kubeadm-based cluster initialization
+- **Networking**: Tailscale for inter-node connectivity, Calico CNI for pod networking
+- **Load Balancing**: MetalLB for external LoadBalancer services
+- **Ingress**: NGINX Ingress Controller with MetalLB integration
+- **TLS**: cert-manager with Let's Encrypt ACME for automatic certificate management
+- **DNS**: Manual Cloudflare DNS management (see [Cloudflare Setup](#cloudflare-setup))
 
 ## Prerequisites
 
