@@ -65,13 +65,12 @@
       become: yes
 
     - name: Add Kubernetes GPG key (new method)
-      get_url:
-        url: https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/Release.key
-        dest: /etc/apt/keyrings/kubernetes-apt-keyring.asc
-        mode: '0644'
-        force: true
-        follow_redirects: all
+      shell: |
+        curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/Release.key -o /etc/apt/keyrings/kubernetes-apt-keyring.asc
+        chmod 644 /etc/apt/keyrings/kubernetes-apt-keyring.asc
       become: yes
+      args:
+        creates: /etc/apt/keyrings/kubernetes-apt-keyring.asc
 
     - name: Add Kubernetes repository (new format)
       apt_repository:
