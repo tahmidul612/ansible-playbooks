@@ -79,14 +79,27 @@
         filename: kubernetes
       become: yes
 
+    - name: Unhold Kubernetes packages if they exist
+      dpkg_selections:
+        name: "{{ item }}"
+        selection: install
+      loop:
+        - kubelet
+        - kubeadm
+        - kubectl
+      become: yes
+      failed_when: false
+
     - name: Install Kubernetes components
-      package:
+      apt:
         name:
           - "kubelet={{ k8s_version }}*"
           - "kubeadm={{ k8s_version }}*"
           - "kubectl={{ k8s_version }}*"
         state: present
         allow_downgrade: yes
+        allow_change_held_packages: yes
+        force: yes
       become: yes
 
     - name: Hold Kubernetes packages
