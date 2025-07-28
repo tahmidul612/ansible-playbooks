@@ -144,6 +144,14 @@
         mode: '0644'
       become: yes
 
+    - name: Delete MetalLB webhook configuration (workaround for webhook timeout)
+      shell: |
+        kubectl delete validatingwebhookconfiguration metallb-webhook-configuration 2>/dev/null || true
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: webhook_delete
+      changed_when: "'deleted' in webhook_delete.stdout"
+
     - name: Check if MetalLB resources already exist
       shell: |
         kubectl get ipaddresspool default-pool -n metallb-system 2>/dev/null || echo "not found"

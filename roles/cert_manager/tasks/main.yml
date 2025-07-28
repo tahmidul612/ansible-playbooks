@@ -25,10 +25,8 @@
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
     - name: Update Helm repositories
-      kubernetes.core.helm:
-        name: dummy
-        state: absent
-        update_repo_cache: yes
+      shell: |
+        helm repo update
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 

@@ -23,7 +23,7 @@ calico_version: "v3.26.1"
 
 # MetalLB configuration
 metallb_enabled: true
-metallb_version: "v0.13.10"
+metallb_version: "v0.13.7"
 metallb_ip_range: "{{ ansible_default_ipv4.network | regex_replace('\\.0$', '') }}.200-{{ ansible_default_ipv4.network | regex_replace('\\.0$', '') }}.250"
 
 # cert-manager configuration
