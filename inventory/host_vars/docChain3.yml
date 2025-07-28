@@ -1,7 +1,7 @@
 ---
 # Worker node specific configuration
 node_role: worker
-public_ip: "{{ ansible_host }}"  # Set this to actual public IP for domain access
+public_ip: "52.138.60.243"  # Worker node 2 public IP for domain access
 
 # Resource allocation for worker node
 memory_gb: 8

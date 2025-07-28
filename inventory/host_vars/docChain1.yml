@@ -1,7 +1,7 @@
 ---
 # Master node specific configuration
 node_role: master
-public_ip: "{{ ansible_host }}"  # Set this to actual public IP for domain access
+public_ip: "4.206.64.73"  # Master node public IP for domain access
 
 # Resource allocation for master node
 memory_gb: 4
