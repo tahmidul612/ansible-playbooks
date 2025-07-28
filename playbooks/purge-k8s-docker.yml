@@ -70,6 +70,31 @@
         - cri-dockerd
         - cri-dockerd.socket
 
+    - name: Kill all Docker processes
+      shell: |
+        # Kill all docker processes
+        pkill -9 docker || true
+        pkill -9 dockerd || true
+        pkill -9 containerd || true
+        pkill -9 cri-dockerd || true
+        # Wait for processes to die
+        sleep 2
+      failed_when: false
+      changed_when: true
+
+    - name: Unmount Docker directories
+      shell: |
+        # Find and unmount any docker-related mounts
+        for mount in $(mount | grep -E '(docker|containerd)' | awk '{print $3}'); do
+          umount -f "$mount" 2>/dev/null || true
+        done
+        # Also unmount overlay filesystems
+        for mount in $(mount | grep overlay | awk '{print $3}'); do
+          umount -f "$mount" 2>/dev/null || true
+        done
+      failed_when: false
+      changed_when: true
+
 
     - name: Remove all Kubernetes packages
       apt:
@@ -154,19 +179,25 @@
         - /root/.kube
         - "/home/{{ ansible_user }}/.kube"
 
+    - name: Remove Docker runtime directories
+      shell: |
+        # Remove runtime directories forcefully
+        rm -rf /var/run/docker* 2>/dev/null || true
+        rm -rf /var/run/containerd* 2>/dev/null || true
+        rm -rf /var/run/cri-dockerd* 2>/dev/null || true
+      failed_when: false
+      changed_when: true
+
     - name: Remove Docker directories
       file:
         path: "{{ item }}"
         state: absent
+      failed_when: false
       loop:
         - /var/lib/docker
         - /var/lib/containerd
         - /etc/docker
         - /etc/containerd
-        - /var/run/docker
-        - /var/run/containerd
-        - /var/run/docker.sock
-        - /var/run/cri-dockerd.sock
 
     - name: Remove Kubernetes systemd service files
       shell: |
