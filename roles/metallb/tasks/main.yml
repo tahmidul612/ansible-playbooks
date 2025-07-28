@@ -74,46 +74,9 @@
       retries: 30
       delay: 10
 
-    - name: Wait for MetalLB webhook service to be ready
-      kubernetes.core.k8s_info:
-        api_version: v1
-        kind: Service
-        name: webhook-service
-        namespace: metallb-system
-      environment:
-        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      register: webhook_service
-      until: webhook_service.resources | length > 0
-      retries: 30
-      delay: 10
-
-    - name: Wait for webhook endpoint to be available
-      shell: |
-        kubectl get endpoints webhook-service -n metallb-system -o jsonpath='{.subsets[*].addresses[*].ip}' | grep -q .
-      environment:
-        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      register: webhook_endpoint
-      until: webhook_endpoint.rc == 0
-      retries: 30
-      delay: 10
-      failed_when: false
-
-    - name: Check webhook certificate secret
-      kubernetes.core.k8s_info:
-        api_version: v1
-        kind: Secret
-        name: webhook-server-cert
-        namespace: metallb-system
-      environment:
-        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      register: webhook_cert
-      until: webhook_cert.resources | length > 0
-      retries: 30
-      delay: 10
-
-    - name: Additional wait for webhook to be fully ready
+    - name: Wait for MetalLB to be fully ready
       pause:
-        seconds: 30
+        seconds: 15
 
     - name: Detect IP range for MetalLB pool
       set_fact:
@@ -160,75 +123,12 @@
       register: existing_pool
       changed_when: false
 
-    - name: Try to apply MetalLB configuration using kubectl
+    - name: Apply MetalLB configuration using kubectl
       shell: |
-        kubectl apply -f /tmp/metallb-config.yaml 2>&1 || true
+        kubectl apply -f /tmp/metallb-config.yaml
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      register: config_result
-      changed_when: "'created' in config_result.stdout or 'configured' in config_result.stdout"
       when: "'not found' in existing_pool.stdout"
-
-    - name: Display configuration result
-      debug:
-        var: config_result.stdout_lines
-      when: config_result is defined
-
-    - name: If webhook fails, check for webhook timeout
-      when: 
-        - config_result is defined
-        - "'webhook' in config_result.stdout"
-      block:
-        - name: Debug webhook issue
-          debug:
-            msg: "Webhook validation failed. Checking MetalLB controller logs..."
-        
-        - name: Get MetalLB controller logs
-          shell: |
-            kubectl logs -n metallb-system deployment/controller --tail=50 2>/dev/null || \
-            kubectl logs -n metallb-system -l component=controller --tail=50 2>/dev/null || \
-            echo "Unable to retrieve controller logs"
-          environment:
-            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-          register: controller_logs
-          failed_when: false
-          
-        - name: Display controller logs
-          debug:
-            var: controller_logs.stdout_lines
-            
-        - name: Restart MetalLB controller to refresh webhook
-          shell: |
-            kubectl rollout restart deployment/controller -n metallb-system
-          environment:
-            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-            
-        - name: Wait for controller to be ready after restart
-          kubernetes.core.k8s_info:
-            api_version: v1
-            kind: Pod
-            namespace: metallb-system
-            label_selectors:
-              - component=controller
-          environment:
-            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-          register: controller_pods_restart
-          until: 
-            - controller_pods_restart.resources | length > 0
-            - controller_pods_restart.resources | selectattr('status.phase', 'defined') | selectattr('status.phase', 'equalto', 'Running') | list | length == controller_pods_restart.resources | length
-          retries: 30
-          delay: 10
-          
-        - name: Wait additional time after restart
-          pause:
-            seconds: 30
-            
-        - name: Retry applying configuration after restart
-          shell: |
-            kubectl apply -f /tmp/metallb-config.yaml
-          environment:
-            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-          register: retry_config_result
 
     - name: Verify MetalLB installation
       kubernetes.core.k8s_info:
