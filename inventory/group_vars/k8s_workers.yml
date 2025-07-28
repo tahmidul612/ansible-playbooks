@@ -1,2 +1,18 @@
 ---
+# Worker node specific configuration
+k8s_role: worker
 k8s_worker: true
+
+# Worker node labels
+k8s_node_labels:
+  - "node-role.kubernetes.io/worker=worker"
+
+# Worker node resource limits
+k8s_max_pods: 110
+k8s_reserved_memory: "1Gi"
+k8s_reserved_cpu: "100m"
+
+# Firewall ports for worker nodes
+firewall_ports:
+  - "10250/tcp"     # Kubelet API
+  - "30000-32767/tcp"  # NodePort Services
