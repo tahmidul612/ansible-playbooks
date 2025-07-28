@@ -61,7 +61,7 @@
     - name: Configure firewall for Kubernetes
       ufw:
         rule: allow
-        port: "{{ item | regex_replace('/tcp$', '') }}"
+        port: "{{ item | regex_replace('/tcp$', '') | regex_replace('-', ':') }}"
         proto: tcp
       loop: "{{ firewall_ports | default([]) }}"
       become: yes
