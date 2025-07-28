@@ -98,6 +98,19 @@
       delay: 10
       failed_when: false
 
+    - name: Check webhook certificate secret
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Secret
+        name: webhook-server-cert
+        namespace: metallb-system
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: webhook_cert
+      until: webhook_cert.resources | length > 0
+      retries: 30
+      delay: 10
+
     - name: Additional wait for webhook to be fully ready
       pause:
         seconds: 30
@@ -106,10 +119,11 @@
       set_fact:
         metallb_pool_ips: "{{ metallb_ip_range }}"
 
-    - name: Create MetalLB IP address pool
-      kubernetes.core.k8s:
-        state: present
-        definition:
+    - name: Create MetalLB configuration manifest
+      copy:
+        dest: "/tmp/metallb-config.yaml"
+        content: |
+          ---
           apiVersion: metallb.io/v1beta1
           kind: IPAddressPool
           metadata:
@@ -118,17 +132,7 @@
           spec:
             addresses:
               - "{{ metallb_pool_ips }}"
-      environment:
-        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      register: ippool_result
-      retries: 3
-      delay: 10
-      until: ippool_result is succeeded
-
-    - name: Create MetalLB L2Advertisement
-      kubernetes.core.k8s:
-        state: present
-        definition:
+          ---
           apiVersion: metallb.io/v1beta1
           kind: L2Advertisement
           metadata:
@@ -137,8 +141,67 @@
           spec:
             ipAddressPools:
               - default-pool
+        mode: '0644'
+      become: yes
+
+    - name: Try to apply MetalLB configuration using kubectl
+      shell: |
+        kubectl apply -f /tmp/metallb-config.yaml 2>&1 || true
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: config_result
+      changed_when: "'created' in config_result.stdout or 'configured' in config_result.stdout"
+
+    - name: If webhook fails, check for webhook timeout
+      when: "'webhook' in config_result.stdout"
+      block:
+        - name: Debug webhook issue
+          debug:
+            msg: "Webhook validation failed. Checking MetalLB controller logs..."
+        
+        - name: Get MetalLB controller logs
+          shell: |
+            kubectl logs -n metallb-system -l component=controller --tail=50
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: controller_logs
+          
+        - name: Display controller logs
+          debug:
+            var: controller_logs.stdout_lines
+            
+        - name: Restart MetalLB controller to refresh webhook
+          shell: |
+            kubectl rollout restart deployment/controller -n metallb-system
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+            
+        - name: Wait for controller to be ready after restart
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Pod
+            namespace: metallb-system
+            label_selectors:
+              - component=controller
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: controller_pods_restart
+          until: 
+            - controller_pods_restart.resources | length > 0
+            - controller_pods_restart.resources | selectattr('status.phase', 'defined') | selectattr('status.phase', 'equalto', 'Running') | list | length == controller_pods_restart.resources | length
+          retries: 30
+          delay: 10
+          
+        - name: Wait additional time after restart
+          pause:
+            seconds: 30
+            
+        - name: Retry applying configuration after restart
+          shell: |
+            kubectl apply -f /tmp/metallb-config.yaml
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: retry_config_result
 
     - name: Verify MetalLB installation
       kubernetes.core.k8s_info:
