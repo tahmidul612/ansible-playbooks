@@ -42,6 +42,11 @@ helm_version: "3.12.3"
 base_domain: "example.com"  # Override in production
 cloudflare_enabled: true
 
+# Tailscale configuration for inter-node connectivity
+tailscale_enabled: true
+tailscale_authkey: "{{ lookup('env', 'TAILSCALE_AUTHKEY') }}"
+tailscale_accept_routes: true
+
 # Application namespaces
 app_namespaces:
   - doc-director

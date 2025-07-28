@@ -4,15 +4,15 @@ k8s_role: master
 k8s_master: true
 kubeadm_init: true
 
-# API server configuration
-k8s_api_server_advertise_address: "{{ ansible_default_ipv4.address }}"
+# API server configuration (use Tailscale IP for inter-node communication)
+k8s_api_server_advertise_address: "{{ internal_ip | default(ansible_default_ipv4.address) }}"
 k8s_api_server_bind_port: 6443
 
 # etcd configuration
 etcd_initial_cluster_state: new
 
 # Control plane endpoint (for HA setups, use load balancer)
-k8s_control_plane_endpoint: "{{ ansible_default_ipv4.address }}:6443"
+k8s_control_plane_endpoint: "{{ internal_ip | default(ansible_default_ipv4.address) }}:6443"
 
 # Additional master node settings
 k8s_enable_admission_plugins:
