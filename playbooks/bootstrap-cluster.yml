@@ -3,7 +3,6 @@
   hosts: k8s_cluster
   become: yes
   gather_facts: yes
-  serial: "{{ k8s_worker_batch_size | default(2) }}"
   
   pre_tasks:
     - name: Validate inventory configuration
@@ -62,7 +61,6 @@
   hosts: k8s_workers
   become: yes
   gather_facts: yes
-  serial: "{{ k8s_worker_batch_size | default(2) }}"
   
   tasks:
     - name: Join workers to cluster
