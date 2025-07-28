@@ -1,6 +1,14 @@
 ---
 - name: Install and configure MetalLB load balancer
   block:
+    - name: Ensure Python Kubernetes library is installed
+      pip:
+        name:
+          - kubernetes>=12.0.0
+          - pyyaml>=5.4
+        state: present
+        executable: pip3
+      become: yes
     - name: Create metallb-system namespace
       kubernetes.core.k8s:
         name: metallb-system

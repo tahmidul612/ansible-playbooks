@@ -16,7 +16,17 @@
           - gnupg
           - lsb-release
           - software-properties-common
+          - python3-pip
         state: present
+      become: yes
+
+    - name: Install Python Kubernetes library
+      pip:
+        name:
+          - kubernetes
+          - pyyaml
+        state: present
+        executable: pip3
       become: yes
 
     - name: Disable swap
