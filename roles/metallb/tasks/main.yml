@@ -18,14 +18,19 @@
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
-    - name: Install MetalLB using manifests
+    - name: Download MetalLB manifest
+      get_url:
+        url: "https://raw.githubusercontent.com/metallb/metallb/{{ metallb_version }}/config/manifests/metallb-native.yaml"
+        dest: "/tmp/metallb-native.yaml"
+        mode: '0644'
+      become: yes
+
+    - name: Apply MetalLB manifest
       kubernetes.core.k8s:
         state: present
-        definition: "{{ item }}"
+        src: "/tmp/metallb-native.yaml"
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      loop:
-        - url: "https://raw.githubusercontent.com/metallb/metallb/{{ metallb_version }}/config/manifests/metallb-native.yaml"
 
     - name: Wait for MetalLB pods to be ready
       kubernetes.core.k8s_info:
