@@ -208,7 +208,8 @@ ansible-playbook -i inventory/hosts.yml playbooks/deploy-applications.yml
 4. **Verify DNS resolution** before running Ansible
 
 Example DNS records:
-```
+
+```text
 doc-director.yourdomain.com     A    203.0.113.11    (DNS only)
 api.doc-director.yourdomain.com A    203.0.113.12    (DNS only)
 ```
@@ -344,6 +345,7 @@ Your GitHub workflows can deploy directly:
 ```
 
 The cluster provides:
+
 - ✅ Pre-configured namespaces
 - ✅ RBAC permissions for Helm
 - ✅ Automatic TLS certificates
@@ -405,9 +407,11 @@ ansible-playbook -i inventory/hosts.yml playbooks/site.yml --check
 ### Security
 
 - **Ansible Vault**: Encrypt sensitive variables
+
   ```bash
   ansible-vault encrypt_string 'tskey-auth-xxx' --name 'tailscale_authkey'
   ```
+
 - **Firewall**: Only expose necessary ports (80, 443, 22)
 - **Updates**: Keep cluster components updated
 - **RBAC**: Principle of least privilege (already configured)
