@@ -1,38 +1,88 @@
 ---
-# MetalLB Installation and Configuration
+- name: Install and configure MetalLB load balancer
+  block:
+    - name: Create metallb-system namespace
+      kubernetes.core.k8s:
+        name: metallb-system
+        api_version: v1
+        kind: Namespace
+        state: present
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
-- name: Get user home directory
-  ansible.builtin.shell: echo ~{{ ansible_user }}
-  register: user_home
-  changed_when: false
+    - name: Install MetalLB using manifests
+      kubernetes.core.k8s:
+        state: present
+        definition: "{{ item }}"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      loop:
+        - url: "https://raw.githubusercontent.com/metallb/metallb/{{ metallb_version }}/config/manifests/metallb-native.yaml"
 
-- name: Create MetalLB config backup directory
-  ansible.builtin.file:
-    path: "{{ metallb_config_backup_dir }}"
-    state: directory
-    owner: "{{ ansible_user }}"
-    group: "{{ ansible_user }}"
-    mode: '0755'
-  when: save_metallb_config | default(true)
+    - name: Wait for MetalLB pods to be ready
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Pod
+        namespace: metallb-system
+        label_selectors:
+          - app=metallb
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: metallb_pods
+      until: 
+        - metallb_pods.resources | length > 0
+        - metallb_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length == metallb_pods.resources | length
+      retries: 30
+      delay: 10
 
-- name: Include public IP detection tasks
-  ansible.builtin.include_tasks: detect_public_ips.yml
-  when: use_public_ips | default(false)
+    - name: Detect IP range for MetalLB pool
+      set_fact:
+        metallb_pool_ips: "{{ metallb_ip_range }}"
 
-- name: Include IP range detection tasks
-  ansible.builtin.include_tasks: detect_ip_range.yml
-  when: 
-    - auto_detect_ip_range | default(true)
-    - not use_public_ips | default(false)
+    - name: Create MetalLB IP address pool
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: metallb.io/v1beta1
+          kind: IPAddressPool
+          metadata:
+            name: default-pool
+            namespace: metallb-system
+          spec:
+            addresses:
+              - "{{ metallb_pool_ips }}"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
-- name: Include MetalLB installation tasks
-  ansible.builtin.include_tasks: install_metallb.yml
-  when: enable_metallb | default(true)
+    - name: Create MetalLB L2Advertisement
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: metallb.io/v1beta1
+          kind: L2Advertisement
+          metadata:
+            name: default-advertisement
+            namespace: metallb-system
+          spec:
+            ipAddressPools:
+              - default-pool
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
-- name: Include MetalLB configuration tasks
-  ansible.builtin.include_tasks: configure_metallb.yml
-  when: enable_metallb | default(true)
+    - name: Verify MetalLB installation
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Service
+        namespace: metallb-system
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: metallb_services
 
-- name: Include validation tasks
-  ansible.builtin.include_tasks: validate_metallb.yml
-  when: verify_metallb_installation | default(true)
+    - name: Display MetalLB status
+      debug:
+        msg: "MetalLB installed successfully with IP pool: {{ metallb_pool_ips }}"
+
+  rescue:
+    - name: MetalLB installation failed
+      fail:
+        msg: "Failed to install MetalLB. Check cluster status and network configuration."

@@ -1,0 +1,113 @@
+---
+- name: Install Docker and Kubernetes components
+  block:
+    - name: Add Docker GPG key
+      apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+      become: yes
+
+    - name: Add Docker repository
+      apt_repository:
+        repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+        state: present
+      become: yes
+
+    - name: Install Docker
+      package:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+        state: present
+      become: yes
+
+    - name: Start and enable Docker
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+      become: yes
+
+    - name: Add user to docker group
+      user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: yes
+      become: yes
+
+    - name: Download and install cri-dockerd
+      block:
+        - name: Download cri-dockerd
+          get_url:
+            url: "https://github.com/Mirantis/cri-dockerd/releases/download/v{{ cri_dockerd_version }}/cri-dockerd_{{ cri_dockerd_version }}.3-0.ubuntu-{{ ansible_distribution_release }}_amd64.deb"
+            dest: "/tmp/cri-dockerd.deb"
+            mode: '0644'
+
+        - name: Install cri-dockerd
+          apt:
+            deb: "/tmp/cri-dockerd.deb"
+            state: present
+          become: yes
+
+        - name: Start and enable cri-dockerd
+          systemd:
+            name: cri-docker
+            state: started
+            enabled: yes
+          become: yes
+
+    - name: Add Kubernetes GPG key
+      apt_key:
+        url: https://packages.cloud.google.com/apt/doc/apt-key.gpg
+        state: present
+      become: yes
+
+    - name: Add Kubernetes repository
+      apt_repository:
+        repo: "deb https://apt.kubernetes.io/ kubernetes-xenial main"
+        state: present
+      become: yes
+
+    - name: Install Kubernetes components
+      package:
+        name:
+          - "kubelet={{ k8s_version }}*"
+          - "kubeadm={{ k8s_version }}*"
+          - "kubectl={{ k8s_version }}*"
+        state: present
+        allow_downgrade: yes
+      become: yes
+
+    - name: Hold Kubernetes packages
+      dpkg_selections:
+        name: "{{ item }}"
+        selection: hold
+      loop:
+        - kubelet
+        - kubeadm
+        - kubectl
+      become: yes
+
+    - name: Configure kubelet for cri-dockerd
+      lineinfile:
+        path: /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
+        regexp: '^Environment="KUBELET_EXTRA_ARGS='
+        line: 'Environment="KUBELET_EXTRA_ARGS=--container-runtime=remote --container-runtime-endpoint={{ cri_socket }}"'
+        create: yes
+      become: yes
+      notify:
+        - restart kubelet
+
+    - name: Start and enable kubelet
+      systemd:
+        name: kubelet
+        state: started
+        enabled: yes
+        daemon_reload: yes
+      become: yes
+
+  rescue:
+    - name: Common components installation failed
+      fail:
+        msg: "Failed to install Docker/Kubernetes components. Check package repositories."
