@@ -77,6 +77,7 @@
         repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.asc] https://pkgs.k8s.io/core:/stable:/v{{ k8s_major_minor_version }}/deb/ /"
         state: present
         filename: kubernetes
+        update_cache: yes
       become: yes
 
     - name: Unhold Kubernetes packages if they exist
@@ -100,7 +101,24 @@
         allow_downgrade: yes
         allow_change_held_packages: yes
         force: yes
+        update_cache: yes
       become: yes
+      register: k8s_install_result
+
+    - name: Debug Kubernetes installation result
+      debug:
+        var: k8s_install_result
+      when: k8s_install_result is failed
+
+    - name: Verify kubelet binary exists
+      stat:
+        path: /usr/bin/kubelet
+      register: kubelet_binary
+      
+    - name: Fail if kubelet binary not found
+      fail:
+        msg: "Kubelet binary not found at /usr/bin/kubelet after package installation"
+      when: not kubelet_binary.stat.exists
 
     - name: Hold Kubernetes packages
       dpkg_selections:
@@ -112,6 +130,13 @@
         - kubectl
       become: yes
 
+    - name: Create kubelet service directory
+      file:
+        path: /etc/systemd/system/kubelet.service.d
+        state: directory
+        mode: '0755'
+      become: yes
+
     - name: Configure kubelet for cri-dockerd
       lineinfile:
         path: /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
@@ -121,6 +146,11 @@
       become: yes
       notify:
         - restart kubelet
+
+    - name: Reload systemd daemon after kubelet configuration
+      systemd:
+        daemon_reload: yes
+      become: yes
 
     - name: Start and enable kubelet
       systemd:
