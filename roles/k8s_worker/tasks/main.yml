@@ -6,16 +6,16 @@
         path: /etc/kubernetes/kubelet.conf
       register: node_joined
 
-    - name: Copy join command from master
-      copy:
+    - name: Get join command from master
+      slurp:
         src: "/tmp/k8s_join_command.sh"
-        dest: "/tmp/k8s_join_command.sh"
-        mode: '0755'
+      register: join_command_file
+      delegate_to: "{{ groups['k8s_master'][0] }}"
       when: not node_joined.stat.exists
 
     - name: Join worker node to cluster
       shell: |
-        {{ lookup('file', '/tmp/k8s_join_command.sh') }}
+        {{ join_command_file.content | b64decode }}
       become: yes
       when: not node_joined.stat.exists
       register: join_result

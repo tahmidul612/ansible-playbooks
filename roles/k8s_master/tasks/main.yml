@@ -79,14 +79,18 @@
     - name: Save join command to fact
       set_fact:
         k8s_join_command: "{{ join_command.stdout }}"
-
-    - name: Create join command file
+      
+    - name: Create join command file on master
       copy:
         content: "{{ k8s_join_command }} --cri-socket={{ cri_socket }}"
         dest: "/tmp/k8s_join_command.sh"
         mode: '0755'
-      delegate_to: localhost
-      run_once: true
+      become: yes
+
+    - name: Store join command for all hosts
+      add_host:
+        name: "k8s_join_command_holder"
+        k8s_join_command: "{{ k8s_join_command }} --cri-socket={{ cri_socket }}"
 
   rescue:
     - name: Master initialization failed
