@@ -101,6 +101,12 @@ hosted_domains:
 2. Check certificate status: `kubectl describe certificate doc-director-tls -n doc-director`
 3. Check Let's Encrypt rate limits
 
+### Webhook timeout/connection refused errors
+If you encounter webhook validation errors during deployment:
+1. Run the webhook fix script: `./scripts/fix-webhook-issues.sh`
+2. Retry your deployment
+3. This is a known issue with admission webhooks in Kubernetes
+
 ## Security Considerations
 
 1. **Firewall**: Ensure ports 80/443 are open on the nodes hosting nginx-ingress

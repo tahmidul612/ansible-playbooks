@@ -61,7 +61,7 @@
             metrics:
               enabled: true
             admissionWebhooks:
-              enabled: true
+              enabled: false
             config:
               use-forwarded-headers: "true"
               compute-full-forwarded-for: "true"
@@ -108,6 +108,14 @@
     - name: Display NGINX Ingress external IP
       debug:
         msg: "NGINX Ingress Controller external IP: {{ ingress_service.resources[0].status.loadBalancer.ingress[0].ip }}"
+
+    - name: Delete nginx-ingress admission webhook (workaround for webhook issues)
+      shell: |
+        kubectl delete validatingwebhookconfiguration ingress-nginx-admission 2>/dev/null || true
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: webhook_delete
+      changed_when: "'deleted' in webhook_delete.stdout"
 
     - name: Create default backend for health checks
       kubernetes.core.k8s:
