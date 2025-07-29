@@ -1,4 +1,26 @@
 ---
+- name: Determine ingress node based on domain mapping
+  block:
+    - name: Find node hosting primary application domain
+      set_fact:
+        ingress_target_node: "{{ item }}"
+        ingress_node_public_ip: "{{ hostvars[item]['public_ip'] }}"
+        k8s_node_name: "{{ item | lower | replace('chain', 'chain-vm-') }}"
+      when: 
+        - hostvars[item]['hosted_domains'] is defined
+        - applications['doc-director']['domain'] in hostvars[item]['hosted_domains']
+      loop: "{{ groups['k8s_cluster'] }}"
+
+    - name: Fallback to first worker node if no domain mapping found
+      set_fact:
+        ingress_target_node: "{{ groups['k8s_workers'][0] }}"
+        ingress_node_public_ip: "{{ hostvars[groups['k8s_workers'][0]]['public_ip'] }}"
+      when: ingress_target_node is not defined
+
+    - name: Display selected ingress node
+      debug:
+        msg: "nginx-ingress will be deployed on {{ ingress_target_node }} ({{ ingress_node_public_ip }})"
+
 - name: Install and configure NGINX Ingress Controller
   block:
     - name: Ensure Python Kubernetes library is installed
@@ -24,10 +46,18 @@
         create_namespace: yes
         values:
           controller:
+            hostNetwork: true
+            dnsPolicy: ClusterFirstWithHostNet
             service:
               type: LoadBalancer
               annotations:
-                metallb.universe.tf/loadBalancerIPs: "{{ nginx_ingress_ip | default('') }}"
+                metallb.universe.tf/loadBalancerIPs: "{{ ingress_node_public_ip | default('') }}"
+            nodeSelector:
+              kubernetes.io/hostname: "{{ k8s_node_name | default('') }}"
+            tolerations:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+                effect: NoSchedule
             metrics:
               enabled: true
             admissionWebhooks:

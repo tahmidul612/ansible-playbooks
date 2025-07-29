@@ -25,16 +25,19 @@ calico_version: "v3.26.1"
 metallb_enabled: true
 metallb_version: "v0.13.7"
 metallb_ip_range: "{{ ansible_default_ipv4.network | regex_replace('\\.0$', '') }}.200-{{ ansible_default_ipv4.network | regex_replace('\\.0$', '') }}.250"
+use_public_ips: true  # Use public IPs for external LoadBalancer access
 
 # cert-manager configuration
 cert_manager_enabled: true
 cert_manager_version: "v1.13.0"
 acme_email: "admin@tahmidul612.com"  # Override in production
 acme_server: "https://acme-v02.api.letsencrypt.org/directory"
+default_cluster_issuer: "letsencrypt-prod"  # Centralized issuer name
 
 # nginx-ingress configuration
 nginx_ingress_enabled: true
 nginx_ingress_version: "v1.8.1"
+nginx_ingress_host_network: true  # Use hostNetwork for direct external access
 
 # Helm configuration
 helm_version: "3.12.3"
@@ -48,14 +51,21 @@ tailscale_enabled: true
 tailscale_authkey: "{{ lookup('env', 'TAILSCALE_AUTHKEY') }}"
 tailscale_accept_routes: true
 
-# Application namespaces
-app_namespaces:
-  - doc-director
-  - doc-chain-backend
+# System namespaces (infrastructure only)
+system_namespaces:
   - kube-system
   - metallb-system
   - cert-manager
   - ingress-nginx
+
+# Application configuration
+applications:
+  doc-director:
+    namespace: doc-director
+    domain: "doc-director.{{ base_domain }}"
+    target_node_criteria:
+      - hosted_domains_contains: "doc-director.{{ base_domain }}"
+    service_port: 80
 
 # Security settings
 disable_swap: true

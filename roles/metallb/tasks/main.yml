@@ -78,9 +78,25 @@
       pause:
         seconds: 15
 
-    - name: Detect IP range for MetalLB pool
+    - name: Include public IP detection if enabled
+      include_tasks: detect_public_ips.yml
+      when: use_public_ips | default(false)
+      tags: ['metallb', 'public-ip-detection']
+
+    - name: Determine which public IPs to include in MetalLB pool
       set_fact:
-        metallb_pool_ips: "{{ metallb_ip_range }}"
+        metallb_pool_ips: >-
+          {%- if use_public_ips | default(false) -%}
+          {%- set public_ips = [] -%}
+          {%- for host in groups['k8s_cluster'] -%}
+          {%- if hostvars[host]['public_ip'] is defined and hostvars[host]['hosted_domains'] is defined -%}
+          {%- set _ = public_ips.append(hostvars[host]['public_ip'] + '/32') -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ public_ips | join(',') if public_ips | length > 0 else hostvars[groups['k8s_workers'][0]]['public_ip'] + '/32' }}
+          {%- else -%}
+          {{ metallb_ip_range }}
+          {%- endif -%}
 
     - name: Create MetalLB configuration manifest
       copy:

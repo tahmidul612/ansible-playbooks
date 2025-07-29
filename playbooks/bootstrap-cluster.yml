@@ -61,7 +61,7 @@
     - name: Install MetalLB load balancer
       include_role:
         name: metallb
-      when: metallb_enabled | default(true)
+      when: metallb_enabled | default(false)
 
     - name: Install cert-manager
       include_role:

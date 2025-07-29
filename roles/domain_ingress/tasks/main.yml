@@ -20,7 +20,7 @@
             name: "{{ service_name }}-ingress"
             namespace: "{{ namespace }}"
             annotations:
-              cert-manager.io/cluster-issuer: "{{ cluster_issuer | default('letsencrypt-prod') }}"
+              cert-manager.io/cluster-issuer: "{{ cluster_issuer | default(default_cluster_issuer) }}"
               nginx.ingress.kubernetes.io/ssl-redirect: "true"
               nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
               nginx.ingress.kubernetes.io/proxy-body-size: "{{ proxy_body_size | default('50m') }}"
@@ -42,7 +42,7 @@
                         service:
                           name: "{{ service_name }}"
                           port:
-                            number: "{{ service_port }}"
+                            number: {{ service_port | int }}
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
