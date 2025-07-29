@@ -1,7 +1,0 @@
----
-# Kubernetes Dashboard configuration
-dashboard_version: "2.7.0"
-create_admin_user: true
-dashboard_service_type: ClusterIP
-dashboard_ingress_enabled: false
-dashboard_tls_enabled: true

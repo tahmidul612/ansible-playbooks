@@ -1,0 +1,157 @@
+---
+- name: Deploy applications with proper RBAC and ingress
+  hosts: k8s_master[0]
+  gather_facts: no
+  
+  vars:
+    applications:
+      - name: doc-director
+        namespace: doc-director
+        domain: "doc-director.{{ base_domain }}"
+        service_name: doc-director
+        service_port: 80
+        cluster_issuer: letsencrypt-prod
+        websocket_support: false
+        additional_annotations:
+          nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+      
+      - name: doc-chain-backend
+        namespace: doc-chain-backend
+        domain: "api.doc-director.{{ base_domain }}"
+        service_name: doc-chain-backend
+        service_port: 80
+        cluster_issuer: letsencrypt-prod
+        websocket_support: true
+        additional_annotations:
+          nginx.ingress.kubernetes.io/proxy-body-size: "100m"
+          nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+          nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+
+  tasks:
+    - name: Create application namespaces
+      kubernetes.core.k8s:
+        name: "{{ item }}"
+        api_version: v1
+        kind: Namespace
+        state: present
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      loop: "{{ app_namespaces }}"
+
+    - name: Create ServiceAccount for each application
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: ServiceAccount
+          metadata:
+            name: "{{ item.name }}-sa"
+            namespace: "{{ item.namespace }}"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      loop: "{{ applications }}"
+
+    - name: Create ClusterRole for application access
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: "{{ item.name }}-role"
+          rules:
+            - apiGroups: [""]
+              resources: ["pods", "services", "endpoints", "configmaps", "secrets"]
+              verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            - apiGroups: ["apps"]
+              resources: ["deployments", "replicasets"]
+              verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            - apiGroups: ["networking.k8s.io"]
+              resources: ["ingresses"]
+              verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      loop: "{{ applications }}"
+
+    - name: Create ClusterRoleBinding for applications
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRoleBinding
+          metadata:
+            name: "{{ item.name }}-binding"
+          subjects:
+            - kind: ServiceAccount
+              name: "{{ item.name }}-sa"
+              namespace: "{{ item.namespace }}"
+          roleRef:
+            kind: ClusterRole
+            name: "{{ item.name }}-role"
+            apiGroup: rbac.authorization.k8s.io
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      loop: "{{ applications }}"
+
+    - name: Create GitHub Container Registry secrets
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: ghcr-secret
+            namespace: "{{ item.namespace }}"
+          type: kubernetes.io/dockerconfigjson
+          data:
+            .dockerconfigjson: "{{ github_registry_secret | b64encode }}"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      loop: "{{ applications }}"
+      when: github_registry_secret is defined
+
+    - name: Deploy Ingress for each application
+      include_role:
+        name: domain_ingress
+      vars:
+        domain_name: "{{ item.domain }}"
+        service_name: "{{ item.service_name }}"
+        service_port: "{{ item.service_port }}"
+        namespace: "{{ item.namespace }}"
+        cluster_issuer: "{{ item.cluster_issuer }}"
+        websocket_support: "{{ item.websocket_support | default(false) }}"
+        additional_annotations: "{{ item.additional_annotations | default({}) }}"
+      loop: "{{ applications }}"
+
+    - name: Create NetworkPolicy for namespace isolation
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: "{{ item.name }}-netpol"
+            namespace: "{{ item.namespace }}"
+          spec:
+            podSelector: {}
+            policyTypes:
+              - Ingress
+              - Egress
+            ingress:
+              - from:
+                  - namespaceSelector:
+                      matchLabels:
+                        name: ingress-nginx
+              - from:
+                  - namespaceSelector:
+                      matchLabels:
+                        name: "{{ item.namespace }}"
+            egress:
+              - {}  # Allow all egress
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      loop: "{{ applications }}"
+
+    - name: Display application status
+      debug:
+        msg: "Deployed {{ applications | length }} applications with proper RBAC and ingress configuration"

@@ -1,0 +1,83 @@
+---
+- name: Prerequisites for Kubernetes cluster setup
+  block:
+    - name: Update package cache
+      package:
+        update_cache: yes
+      become: yes
+
+    - name: Install required packages
+      package:
+        name:
+          - curl
+          - wget
+          - apt-transport-https
+          - ca-certificates
+          - gnupg
+          - lsb-release
+          - software-properties-common
+          - python3-pip
+        state: present
+      become: yes
+
+    - name: Install Python Kubernetes library
+      pip:
+        name:
+          - kubernetes
+          - pyyaml
+        state: present
+        executable: pip3
+      become: yes
+
+    - name: Disable swap
+      shell: |
+        swapoff -a
+        sed -i '/ swap / s/^\(.*\)$/#\1/g' /etc/fstab
+      become: yes
+      when: disable_swap | default(true)
+
+    - name: Load required kernel modules
+      modprobe:
+        name: "{{ item }}"
+        state: present
+      loop:
+        - overlay
+        - br_netfilter
+      become: yes
+
+    - name: Make kernel modules persistent
+      lineinfile:
+        path: /etc/modules-load.d/k8s.conf
+        line: "{{ item }}"
+        create: yes
+      loop:
+        - overlay
+        - br_netfilter
+      become: yes
+
+    - name: Configure sysctl for Kubernetes
+      sysctl:
+        name: "{{ item.name }}"
+        value: "{{ item.value }}"
+        state: present
+        reload: yes
+        sysctl_file: /etc/sysctl.d/k8s.conf
+      loop:
+        - { name: "net.bridge.bridge-nf-call-ip6tables", value: "1" }
+        - { name: "net.bridge.bridge-nf-call-iptables", value: "1" }
+        - { name: "net.ipv4.ip_forward", value: "1" }
+      become: yes
+
+    - name: Configure firewall for Kubernetes
+      ufw:
+        rule: allow
+        port: "{{ item | regex_replace('/tcp$', '') | regex_replace('-', ':') }}"
+        proto: tcp
+      loop: "{{ firewall_ports | default([]) }}"
+      become: yes
+      when: firewall_enabled | default(true)
+
+  rescue:
+    - name: Prerequisites setup failed
+      fail:
+        msg: "Failed to setup Kubernetes prerequisites. Check system requirements."

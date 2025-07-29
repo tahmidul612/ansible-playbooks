@@ -1,0 +1,73 @@
+---
+- name: Create domain-specific Ingress with TLS
+  block:
+    - name: Validate required variables
+      assert:
+        that:
+          - domain_name is defined
+          - service_name is defined
+          - service_port is defined
+          - namespace is defined
+        fail_msg: "Required variables: domain_name, service_name, service_port, namespace"
+
+    - name: Create Ingress with automatic TLS
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: networking.k8s.io/v1
+          kind: Ingress
+          metadata:
+            name: "{{ service_name }}-ingress"
+            namespace: "{{ namespace }}"
+            annotations:
+              cert-manager.io/cluster-issuer: "{{ cluster_issuer | default(default_cluster_issuer) }}"
+              nginx.ingress.kubernetes.io/ssl-redirect: "true"
+              nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+              nginx.ingress.kubernetes.io/proxy-body-size: "{{ proxy_body_size | default('50m') }}"
+              nginx.ingress.kubernetes.io/proxy-read-timeout: "{{ proxy_read_timeout | default('300') }}"
+              nginx.ingress.kubernetes.io/proxy-send-timeout: "{{ proxy_send_timeout | default('300') }}"
+          spec:
+            ingressClassName: nginx
+            tls:
+              - hosts:
+                  - "{{ domain_name }}"
+                secretName: "{{ service_name }}-tls"
+            rules:
+              - host: "{{ domain_name }}"
+                http:
+                  paths:
+                    - path: "{{ ingress_path | default('/') }}"
+                      pathType: "{{ path_type | default('Prefix') }}"
+                      backend:
+                        service:
+                          name: "{{ service_name }}"
+                          port:
+                            number: {{ service_port | int }}
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+    - name: Wait for certificate to be ready
+      kubernetes.core.k8s_info:
+        api_version: cert-manager.io/v1
+        kind: Certificate
+        name: "{{ service_name }}-tls"
+        namespace: "{{ namespace }}"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: certificate_status
+      until: 
+        - certificate_status.resources | length > 0
+        - certificate_status.resources[0].status.conditions is defined
+        - certificate_status.resources[0].status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0
+      retries: 30
+      delay: 20
+      ignore_errors: yes
+
+    - name: Display ingress status
+      debug:
+        msg: "Ingress created for {{ domain_name }} pointing to {{ service_name }}:{{ service_port }} in namespace {{ namespace }}"
+
+  rescue:
+    - name: Ingress creation failed
+      fail:
+        msg: "Failed to create Ingress for {{ domain_name }}. Check service and namespace."

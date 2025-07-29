@@ -1,0 +1,19 @@
+---
+# Master node specific configuration
+node_role: master
+public_ip: "4.206.64.73"  # Master node public IP for domain access
+
+# Resource allocation for master node
+memory_gb: 4
+cpu_cores: 2
+
+# Master-specific services
+services:
+  - api-server
+  - etcd
+  - scheduler
+  - controller-manager
+
+# Domain mappings (override in production)
+hosted_domains:
+  - k8s-dashboard.{{ base_domain }}

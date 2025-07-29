@@ -1,2 +1,34 @@
 ---
+# Master node specific configuration
+k8s_role: master
 k8s_master: true
+kubeadm_init: true
+
+# API server configuration (use Tailscale IP for inter-node communication)
+k8s_api_server_advertise_address: "{{ internal_ip | default(ansible_default_ipv4.address) }}"
+k8s_api_server_bind_port: 6443
+
+# etcd configuration
+etcd_initial_cluster_state: new
+
+# Control plane endpoint (for HA setups, use load balancer)
+k8s_control_plane_endpoint: "{{ internal_ip | default(ansible_default_ipv4.address) }}:6443"
+
+# Additional master node settings
+k8s_enable_admission_plugins:
+  - NodeRestriction
+  - ResourceQuota
+  - LimitRanger
+
+# Taints for master nodes
+k8s_master_taints:
+  - key: "node-role.kubernetes.io/control-plane"
+    effect: "NoSchedule"
+
+# Firewall ports for master nodes
+firewall_ports:
+  - "6443/tcp"   # Kubernetes API server
+  - "2379-2380/tcp"  # etcd server client API
+  - "10250/tcp"  # Kubelet API
+  - "10259/tcp"  # kube-scheduler
+  - "10257/tcp"  # kube-controller-manager

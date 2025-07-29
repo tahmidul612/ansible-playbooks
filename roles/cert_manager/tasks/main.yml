@@ -1,0 +1,129 @@
+---
+- name: Install and configure cert-manager
+  block:
+    - name: Ensure Python Kubernetes library is installed
+      pip:
+        name:
+          - kubernetes>=12.0.0
+          - pyyaml>=5.4
+        state: present
+        executable: pip3
+      become: yes
+    - name: Install Helm if not present
+      shell: |
+        curl https://get.helm.sh/helm-v{{ helm_version }}-linux-amd64.tar.gz | tar -xzf -
+        sudo mv linux-amd64/helm /usr/local/bin/helm
+        rm -rf linux-amd64
+      args:
+        creates: /usr/local/bin/helm
+
+    - name: Add cert-manager Helm repository
+      kubernetes.core.helm_repository:
+        name: jetstack
+        repo_url: https://charts.jetstack.io
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+    - name: Update Helm repositories
+      shell: |
+        helm repo update
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+    - name: Install cert-manager using Helm
+      kubernetes.core.helm:
+        name: cert-manager
+        chart_ref: jetstack/cert-manager
+        release_namespace: cert-manager
+        create_namespace: yes
+        values:
+          installCRDs: true
+          global:
+            leaderElection:
+              namespace: cert-manager
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+    - name: Wait for cert-manager pods to be ready
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Pod
+        namespace: cert-manager
+        label_selectors:
+          - app.kubernetes.io/instance=cert-manager
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: cert_manager_pods
+      until: 
+        - cert_manager_pods.resources | length > 0
+        - cert_manager_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length == cert_manager_pods.resources | length
+      retries: 30
+      delay: 10
+
+    - name: Delete cert-manager webhook configuration (workaround for webhook timeout)
+      shell: |
+        kubectl delete validatingwebhookconfiguration cert-manager-webhook 2>/dev/null || true
+        kubectl delete mutatingwebhookconfiguration cert-manager-webhook 2>/dev/null || true
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: webhook_delete
+      changed_when: "'deleted' in webhook_delete.stdout"
+
+    - name: Create ACME ClusterIssuer for Let's Encrypt staging using kubectl
+      shell: |
+        kubectl apply -f - <<EOF
+        apiVersion: cert-manager.io/v1
+        kind: ClusterIssuer
+        metadata:
+          name: letsencrypt-staging
+        spec:
+          acme:
+            server: https://acme-staging-v02.api.letsencrypt.org/directory
+            email: "{{ acme_email }}"
+            privateKeySecretRef:
+              name: letsencrypt-staging
+            solvers:
+            - http01:
+                ingress:
+                  class: nginx
+        EOF
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+    - name: Create ACME ClusterIssuer for Let's Encrypt production using kubectl
+      shell: |
+        kubectl apply -f - <<EOF
+        apiVersion: cert-manager.io/v1
+        kind: ClusterIssuer
+        metadata:
+          name: letsencrypt-prod
+        spec:
+          acme:
+            server: {{ acme_server }}
+            email: "{{ acme_email }}"
+            privateKeySecretRef:
+              name: letsencrypt-prod
+            solvers:
+            - http01:
+                ingress:
+                  class: nginx
+        EOF
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+    - name: Verify cert-manager installation
+      kubernetes.core.k8s_info:
+        api_version: cert-manager.io/v1
+        kind: ClusterIssuer
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: cluster_issuers
+
+    - name: Display cert-manager status
+      debug:
+        msg: "cert-manager installed successfully with {{ cluster_issuers.resources | length }} ClusterIssuer(s)"
+
+  rescue:
+    - name: cert-manager installation failed
+      fail:
+        msg: "Failed to install cert-manager. Check Helm and cluster status."

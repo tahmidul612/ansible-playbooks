@@ -1,0 +1,9 @@
+---
+# Default values for prerequisites role
+disable_swap: true
+firewall_enabled: true
+firewall_ports: []
+
+# System requirements
+min_memory_mb: 2048
+min_cpu_cores: 2

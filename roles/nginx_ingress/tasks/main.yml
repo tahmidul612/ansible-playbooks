@@ -1,0 +1,167 @@
+---
+- name: Determine ingress node based on domain mapping
+  block:
+    - name: Find node hosting primary application domain
+      set_fact:
+        ingress_target_node: "{{ item }}"
+        ingress_node_public_ip: "{{ hostvars[item]['public_ip'] }}"
+        k8s_node_name: "{{ item | lower | replace('chain', 'chain-vm-') }}"
+      when: 
+        - hostvars[item]['hosted_domains'] is defined
+        - applications['doc-director']['domain'] in hostvars[item]['hosted_domains']
+      loop: "{{ groups['k8s_cluster'] }}"
+
+    - name: Fallback to first worker node if no domain mapping found
+      set_fact:
+        ingress_target_node: "{{ groups['k8s_workers'][0] }}"
+        ingress_node_public_ip: "{{ hostvars[groups['k8s_workers'][0]]['public_ip'] }}"
+      when: ingress_target_node is not defined
+
+    - name: Display selected ingress node
+      debug:
+        msg: "nginx-ingress will be deployed on {{ ingress_target_node }} ({{ ingress_node_public_ip }})"
+
+- name: Install and configure NGINX Ingress Controller
+  block:
+    - name: Ensure Python Kubernetes library is installed
+      pip:
+        name:
+          - kubernetes>=12.0.0
+          - pyyaml>=5.4
+        state: present
+        executable: pip3
+      become: yes
+    - name: Add ingress-nginx Helm repository
+      kubernetes.core.helm_repository:
+        name: ingress-nginx
+        repo_url: https://kubernetes.github.io/ingress-nginx
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+    - name: Install NGINX Ingress Controller using Helm
+      kubernetes.core.helm:
+        name: ingress-nginx
+        chart_ref: ingress-nginx/ingress-nginx
+        release_namespace: ingress-nginx
+        create_namespace: yes
+        values:
+          controller:
+            hostNetwork: true
+            dnsPolicy: ClusterFirstWithHostNet
+            service:
+              type: LoadBalancer
+              annotations:
+                metallb.universe.tf/loadBalancerIPs: "{{ ingress_node_public_ip | default('') }}"
+            nodeSelector:
+              kubernetes.io/hostname: "{{ k8s_node_name | default('') }}"
+            tolerations:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+                effect: NoSchedule
+            metrics:
+              enabled: true
+            admissionWebhooks:
+              enabled: true
+            config:
+              use-forwarded-headers: "true"
+              compute-full-forwarded-for: "true"
+              use-proxy-protocol: "false"
+            resources:
+              requests:
+                cpu: 100m
+                memory: 90Mi
+              limits:
+                cpu: 500m
+                memory: 256Mi
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+    - name: Wait for NGINX Ingress Controller to be ready
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Pod
+        namespace: ingress-nginx
+        label_selectors:
+          - app.kubernetes.io/name=ingress-nginx
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: nginx_pods
+      until: 
+        - nginx_pods.resources | length > 0
+        - nginx_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length == nginx_pods.resources | length
+      retries: 30
+      delay: 10
+
+    - name: Get NGINX Ingress external IP
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Service
+        name: ingress-nginx-controller
+        namespace: ingress-nginx
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: ingress_service
+      until: ingress_service.resources[0].status.loadBalancer.ingress is defined
+      retries: 20
+      delay: 15
+
+    - name: Display NGINX Ingress external IP
+      debug:
+        msg: "NGINX Ingress Controller external IP: {{ ingress_service.resources[0].status.loadBalancer.ingress[0].ip }}"
+
+    - name: Create default backend for health checks
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: default-backend
+            namespace: ingress-nginx
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: default-backend
+            template:
+              metadata:
+                labels:
+                  app: default-backend
+              spec:
+                containers:
+                - name: default-backend
+                  image: registry.k8s.io/defaultbackend-amd64:1.5
+                  ports:
+                  - containerPort: 8080
+                  resources:
+                    requests:
+                      cpu: 10m
+                      memory: 20Mi
+                    limits:
+                      cpu: 50m
+                      memory: 50Mi
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+    - name: Create default backend service
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: default-backend
+            namespace: ingress-nginx
+          spec:
+            selector:
+              app: default-backend
+            ports:
+            - port: 80
+              targetPort: 8080
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+  rescue:
+    - name: NGINX Ingress installation failed
+      fail:
+        msg: "Failed to install NGINX Ingress Controller. Check Helm and MetalLB status."

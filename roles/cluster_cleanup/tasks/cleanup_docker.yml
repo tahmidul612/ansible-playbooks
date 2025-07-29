@@ -26,6 +26,20 @@
         enabled: false
       failed_when: false
 
+    - name: Stop and disable Docker socket
+      ansible.builtin.systemd:
+        name: docker.socket
+        state: stopped
+        enabled: false
+      failed_when: false
+
+    - name: Stop and disable containerd service
+      ansible.builtin.systemd:
+        name: containerd
+        state: stopped
+        enabled: false
+      failed_when: false
+
     - name: Remove all Docker containers
       ansible.builtin.shell: |
         docker rm -f $(docker ps -aq) || true
@@ -71,10 +85,44 @@
       when: ansible_os_family == "Debian"
       failed_when: false
 
+    - name: Kill any remaining Docker processes
+      ansible.builtin.shell: |
+        pkill -9 docker || true
+        pkill -9 dockerd || true
+        pkill -9 containerd || true
+        pkill -9 cri-dockerd || true
+        sleep 2
+      failed_when: false
+      changed_when: true
+
+    - name: Unmount Docker filesystems
+      ansible.builtin.shell: |
+        # Unmount overlay filesystems
+        for mount in $(mount | grep overlay | awk '{print $3}'); do
+          umount -f "$mount" 2>/dev/null || true
+        done
+        # Unmount docker/containerd mounts
+        for mount in $(mount | grep -E '(docker|containerd)' | awk '{print $3}'); do
+          umount -f "$mount" 2>/dev/null || true
+        done
+      failed_when: false
+      changed_when: true
+
+    - name: Remove Docker runtime directories
+      ansible.builtin.shell: |
+        rm -rf /var/run/docker* 2>/dev/null || true
+        rm -rf /var/run/containerd* 2>/dev/null || true
+        rm -rf /var/run/cri-dockerd* 2>/dev/null || true
+        rm -rf /run/docker* 2>/dev/null || true
+        rm -rf /run/containerd* 2>/dev/null || true
+      failed_when: false
+      changed_when: true
+
     - name: Remove Docker configuration directories
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
+      failed_when: false
       loop:
         - /etc/docker
         - /var/lib/docker

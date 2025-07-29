@@ -1,0 +1,199 @@
+---
+- name: Install Docker and Kubernetes components
+  block:
+    - name: Add Docker GPG key
+      apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+      become: yes
+
+    - name: Add Docker repository
+      apt_repository:
+        repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+        state: present
+      become: yes
+
+    - name: Install Docker
+      package:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+        state: present
+      become: yes
+
+    - name: Start and enable Docker
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+      become: yes
+
+    - name: Add user to docker group
+      user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: yes
+      become: yes
+
+    - name: Download and install cri-dockerd
+      block:
+        - name: Download cri-dockerd
+          get_url:
+            url: "https://github.com/Mirantis/cri-dockerd/releases/download/v{{ cri_dockerd_version }}/cri-dockerd_{{ cri_dockerd_version }}.3-0.ubuntu-{{ ansible_distribution_release }}_amd64.deb"
+            dest: "/tmp/cri-dockerd.deb"
+            mode: '0644'
+
+        - name: Install cri-dockerd
+          apt:
+            deb: "/tmp/cri-dockerd.deb"
+            state: present
+          become: yes
+
+        - name: Start and enable cri-dockerd
+          systemd:
+            name: cri-docker
+            state: started
+            enabled: yes
+          become: yes
+
+    - name: Create directory for Kubernetes GPG key
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+      become: yes
+
+    - name: Add Kubernetes GPG key (new method)
+      shell: |
+        curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_major_minor_version }}/deb/Release.key -o /etc/apt/keyrings/kubernetes-apt-keyring.asc
+        chmod 644 /etc/apt/keyrings/kubernetes-apt-keyring.asc
+      become: yes
+      args:
+        creates: /etc/apt/keyrings/kubernetes-apt-keyring.asc
+
+    - name: Add Kubernetes repository (new format)
+      apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.asc] https://pkgs.k8s.io/core:/stable:/v{{ k8s_major_minor_version }}/deb/ /"
+        state: present
+        filename: kubernetes
+        update_cache: yes
+      become: yes
+
+    - name: Unhold Kubernetes packages if they exist
+      dpkg_selections:
+        name: "{{ item }}"
+        selection: install
+      loop:
+        - kubelet
+        - kubeadm
+        - kubectl
+      become: yes
+      failed_when: false
+
+    - name: Install Kubernetes components
+      apt:
+        name:
+          - "kubelet={{ k8s_major_minor_version }}*"
+          - "kubeadm={{ k8s_major_minor_version }}*"
+          - "kubectl={{ k8s_major_minor_version }}*"
+        state: present
+        allow_downgrade: yes
+        allow_change_held_packages: yes
+        force: yes
+        update_cache: yes
+      become: yes
+      register: k8s_install_result
+
+    - name: Debug Kubernetes installation result
+      debug:
+        var: k8s_install_result
+      when: k8s_install_result is failed
+
+    - name: Verify kubelet binary exists
+      stat:
+        path: /usr/bin/kubelet
+      register: kubelet_binary
+      
+    - name: Fail if kubelet binary not found
+      fail:
+        msg: "Kubelet binary not found at /usr/bin/kubelet after package installation"
+      when: not kubelet_binary.stat.exists
+
+    - name: Hold Kubernetes packages
+      dpkg_selections:
+        name: "{{ item }}"
+        selection: hold
+      loop:
+        - kubelet
+        - kubeadm
+        - kubectl
+      become: yes
+
+    - name: Create kubelet systemd service file
+      copy:
+        dest: /etc/systemd/system/kubelet.service
+        content: |
+          [Unit]
+          Description=kubelet: The Kubernetes Node Agent
+          Documentation=https://kubernetes.io/docs/
+          Wants=network-online.target
+          After=network-online.target
+
+          [Service]
+          ExecStart=/usr/bin/kubelet
+          Restart=always
+          StartLimitInterval=0
+          RestartSec=10
+
+          [Install]
+          WantedBy=multi-user.target
+        mode: '0644'
+      become: yes
+
+    - name: Create kubelet service directory
+      file:
+        path: /etc/systemd/system/kubelet.service.d
+        state: directory
+        mode: '0755'
+      become: yes
+
+    - name: Configure kubelet for cri-dockerd
+      copy:
+        dest: /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
+        content: |
+          [Service]
+          Environment="KUBELET_KUBECONFIG_ARGS=--bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf --kubeconfig=/etc/kubernetes/kubelet.conf"
+          Environment="KUBELET_CONFIG_ARGS=--config=/var/lib/kubelet/config.yaml"
+          Environment="KUBELET_EXTRA_ARGS=--container-runtime-endpoint={{ cri_socket }}"
+          ExecStart=
+          ExecStart=/usr/bin/kubelet $KUBELET_KUBECONFIG_ARGS $KUBELET_CONFIG_ARGS $KUBELET_EXTRA_ARGS
+        mode: '0644'
+      become: yes
+      notify:
+        - restart kubelet
+
+    - name: Create kubelet working directory
+      file:
+        path: /var/lib/kubelet
+        state: directory
+        mode: '0755'
+      become: yes
+
+    - name: Reload systemd daemon after kubelet configuration
+      systemd:
+        daemon_reload: yes
+      become: yes
+
+    - name: Start and enable kubelet
+      systemd:
+        name: kubelet
+        state: started
+        enabled: yes
+        daemon_reload: yes
+      become: yes
+
+  rescue:
+    - name: Common components installation failed
+      fail:
+        msg: "Failed to install Docker/Kubernetes components. Check package repositories."

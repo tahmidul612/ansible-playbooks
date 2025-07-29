@@ -1,38 +1,165 @@
 ---
-# MetalLB Installation and Configuration
+- name: Install and configure MetalLB load balancer
+  block:
+    - name: Ensure Python Kubernetes library is installed
+      pip:
+        name:
+          - kubernetes>=12.0.0
+          - pyyaml>=5.4
+        state: present
+        executable: pip3
+      become: yes
+    - name: Create metallb-system namespace
+      kubernetes.core.k8s:
+        name: metallb-system
+        api_version: v1
+        kind: Namespace
+        state: present
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
-- name: Get user home directory
-  ansible.builtin.shell: echo ~{{ ansible_user }}
-  register: user_home
-  changed_when: false
+    - name: Download MetalLB manifest
+      get_url:
+        url: "https://raw.githubusercontent.com/metallb/metallb/{{ metallb_version }}/config/manifests/metallb-native.yaml"
+        dest: "/tmp/metallb-native.yaml"
+        mode: '0644'
+      become: yes
 
-- name: Create MetalLB config backup directory
-  ansible.builtin.file:
-    path: "{{ metallb_config_backup_dir }}"
-    state: directory
-    owner: "{{ ansible_user }}"
-    group: "{{ ansible_user }}"
-    mode: '0755'
-  when: save_metallb_config | default(true)
+    - name: Apply MetalLB manifest
+      kubernetes.core.k8s:
+        state: present
+        src: "/tmp/metallb-native.yaml"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
-- name: Include public IP detection tasks
-  ansible.builtin.include_tasks: detect_public_ips.yml
-  when: use_public_ips | default(false)
+    - name: Wait for worker nodes to be ready
+      shell: |
+        kubectl get nodes --no-headers | grep -v control-plane | grep Ready | wc -l
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: ready_workers
+      until: ready_workers.stdout | int >= 1
+      retries: 60
+      delay: 10
+      
+    - name: Wait for MetalLB controller to be ready
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Pod
+        namespace: metallb-system
+        label_selectors:
+          - component=controller
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: controller_pods
+      until: 
+        - controller_pods.resources | length > 0
+        - controller_pods.resources | selectattr('status.phase', 'defined') | selectattr('status.phase', 'equalto', 'Running') | list | length == controller_pods.resources | length
+      retries: 30
+      delay: 10
 
-- name: Include IP range detection tasks
-  ansible.builtin.include_tasks: detect_ip_range.yml
-  when: 
-    - auto_detect_ip_range | default(true)
-    - not use_public_ips | default(false)
+    - name: Wait for MetalLB speaker to be ready
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Pod
+        namespace: metallb-system
+        label_selectors:
+          - component=speaker
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: speaker_pods
+      until: 
+        - speaker_pods.resources | length > 0
+        - speaker_pods.resources | selectattr('status.phase', 'defined') | selectattr('status.phase', 'equalto', 'Running') | list | length == speaker_pods.resources | length
+      retries: 30
+      delay: 10
 
-- name: Include MetalLB installation tasks
-  ansible.builtin.include_tasks: install_metallb.yml
-  when: enable_metallb | default(true)
+    - name: Wait for MetalLB to be fully ready
+      pause:
+        seconds: 15
 
-- name: Include MetalLB configuration tasks
-  ansible.builtin.include_tasks: configure_metallb.yml
-  when: enable_metallb | default(true)
+    - name: Include public IP detection if enabled
+      include_tasks: detect_public_ips.yml
+      when: use_public_ips | default(false)
+      tags: ['metallb', 'public-ip-detection']
 
-- name: Include validation tasks
-  ansible.builtin.include_tasks: validate_metallb.yml
-  when: verify_metallb_installation | default(true)
+    - name: Determine which public IPs to include in MetalLB pool
+      set_fact:
+        metallb_pool_ips: >-
+          {%- if use_public_ips | default(false) -%}
+          {%- set public_ips = [] -%}
+          {%- for host in groups['k8s_cluster'] -%}
+          {%- if hostvars[host]['public_ip'] is defined and hostvars[host]['hosted_domains'] is defined -%}
+          {%- set _ = public_ips.append(hostvars[host]['public_ip'] + '/32') -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ public_ips | join(',') if public_ips | length > 0 else hostvars[groups['k8s_workers'][0]]['public_ip'] + '/32' }}
+          {%- else -%}
+          {{ metallb_ip_range }}
+          {%- endif -%}
+
+    - name: Create MetalLB configuration manifest
+      copy:
+        dest: "/tmp/metallb-config.yaml"
+        content: |
+          ---
+          apiVersion: metallb.io/v1beta1
+          kind: IPAddressPool
+          metadata:
+            name: default-pool
+            namespace: metallb-system
+          spec:
+            addresses:
+              - "{{ metallb_pool_ips }}"
+          ---
+          apiVersion: metallb.io/v1beta1
+          kind: L2Advertisement
+          metadata:
+            name: default-advertisement
+            namespace: metallb-system
+          spec:
+            ipAddressPools:
+              - default-pool
+        mode: '0644'
+      become: yes
+
+    - name: Delete MetalLB webhook configuration (workaround for webhook timeout)
+      shell: |
+        kubectl delete validatingwebhookconfiguration metallb-webhook-configuration 2>/dev/null || true
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: webhook_delete
+      changed_when: "'deleted' in webhook_delete.stdout"
+
+    - name: Check if MetalLB resources already exist
+      shell: |
+        kubectl get ipaddresspool default-pool -n metallb-system 2>/dev/null || echo "not found"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: existing_pool
+      changed_when: false
+
+    - name: Apply MetalLB configuration using kubectl
+      shell: |
+        kubectl apply -f /tmp/metallb-config.yaml
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      when: "'not found' in existing_pool.stdout"
+
+    - name: Verify MetalLB installation
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Service
+        namespace: metallb-system
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: metallb_services
+
+    - name: Display MetalLB status
+      debug:
+        msg: "MetalLB installed successfully with IP pool: {{ metallb_pool_ips }}"
+
+  rescue:
+    - name: MetalLB installation failed
+      fail:
+        msg: "Failed to install MetalLB. Check cluster status and network configuration."
