@@ -5,13 +5,13 @@
       apt_key:
         url: https://download.docker.com/linux/ubuntu/gpg
         state: present
-      become: yes
+      become: true
 
     - name: Add Docker repository
       apt_repository:
         repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
         state: present
-      become: yes
+      become: true
 
     - name: Install Docker
       package:
@@ -20,21 +20,21 @@
           - docker-ce-cli
           - containerd.io
         state: present
-      become: yes
+      become: true
 
     - name: Start and enable Docker
       systemd:
         name: docker
         state: started
         enabled: yes
-      become: yes
+      become: true
 
     - name: Add user to docker group
       user:
         name: "{{ ansible_user }}"
         groups: docker
         append: yes
-      become: yes
+      become: true
 
     - name: Download and install cri-dockerd
       block:
@@ -48,27 +48,27 @@
           apt:
             deb: "/tmp/cri-dockerd.deb"
             state: present
-          become: yes
+          become: true
 
         - name: Start and enable cri-dockerd
           systemd:
             name: cri-docker
             state: started
             enabled: yes
-          become: yes
+          become: true
 
     - name: Create directory for Kubernetes GPG key
       file:
         path: /etc/apt/keyrings
         state: directory
         mode: '0755'
-      become: yes
+      become: true
 
     - name: Add Kubernetes GPG key (new method)
       shell: |
         curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_major_minor_version }}/deb/Release.key -o /etc/apt/keyrings/kubernetes-apt-keyring.asc
         chmod 644 /etc/apt/keyrings/kubernetes-apt-keyring.asc
-      become: yes
+      become: true
       args:
         creates: /etc/apt/keyrings/kubernetes-apt-keyring.asc
 
@@ -78,7 +78,7 @@
         state: present
         filename: kubernetes
         update_cache: yes
-      become: yes
+      become: true
 
     - name: Unhold Kubernetes packages if they exist
       dpkg_selections:
@@ -88,7 +88,7 @@
         - kubelet
         - kubeadm
         - kubectl
-      become: yes
+      become: true
       failed_when: false
 
     - name: Install Kubernetes components
@@ -102,7 +102,7 @@
         allow_change_held_packages: yes
         force: yes
         update_cache: yes
-      become: yes
+      become: true
       register: k8s_install_result
 
     - name: Debug Kubernetes installation result
@@ -128,7 +128,7 @@
         - kubelet
         - kubeadm
         - kubectl
-      become: yes
+      become: true
 
     - name: Create kubelet systemd service file
       copy:
@@ -149,14 +149,14 @@
           [Install]
           WantedBy=multi-user.target
         mode: '0644'
-      become: yes
+      become: true
 
     - name: Create kubelet service directory
       file:
         path: /etc/systemd/system/kubelet.service.d
         state: directory
         mode: '0755'
-      become: yes
+      become: true
 
     - name: Configure kubelet for cri-dockerd
       copy:
@@ -169,7 +169,7 @@
           ExecStart=
           ExecStart=/usr/bin/kubelet $KUBELET_KUBECONFIG_ARGS $KUBELET_CONFIG_ARGS $KUBELET_EXTRA_ARGS
         mode: '0644'
-      become: yes
+      become: true
       notify:
         - restart kubelet
 
@@ -178,12 +178,12 @@
         path: /var/lib/kubelet
         state: directory
         mode: '0755'
-      become: yes
+      become: true
 
     - name: Reload systemd daemon after kubelet configuration
       systemd:
         daemon_reload: yes
-      become: yes
+      become: true
 
     - name: Start and enable kubelet
       systemd:
@@ -191,7 +191,7 @@
         state: started
         enabled: yes
         daemon_reload: yes
-      become: yes
+      become: true
 
   rescue:
     - name: Common components installation failed

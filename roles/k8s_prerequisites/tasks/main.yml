@@ -4,7 +4,7 @@
     - name: Update package cache
       package:
         update_cache: yes
-      become: yes
+      become: true
 
     - name: Install required packages
       package:
@@ -18,7 +18,7 @@
           - software-properties-common
           - python3-pip
         state: present
-      become: yes
+      become: true
 
     - name: Install Python Kubernetes library
       pip:
@@ -27,13 +27,13 @@
           - pyyaml
         state: present
         executable: pip3
-      become: yes
+      become: true
 
     - name: Disable swap
       shell: |
         swapoff -a
         sed -i '/ swap / s/^\(.*\)$/#\1/g' /etc/fstab
-      become: yes
+      become: true
       when: disable_swap | default(true)
 
     - name: Load required kernel modules
@@ -43,7 +43,7 @@
       loop:
         - overlay
         - br_netfilter
-      become: yes
+      become: true
 
     - name: Make kernel modules persistent
       lineinfile:
@@ -53,7 +53,7 @@
       loop:
         - overlay
         - br_netfilter
-      become: yes
+      become: true
 
     - name: Configure sysctl for Kubernetes
       sysctl:
@@ -66,7 +66,7 @@
         - { name: "net.bridge.bridge-nf-call-ip6tables", value: "1" }
         - { name: "net.bridge.bridge-nf-call-iptables", value: "1" }
         - { name: "net.ipv4.ip_forward", value: "1" }
-      become: yes
+      become: true
 
     - name: Configure firewall for Kubernetes
       ufw:
@@ -74,7 +74,7 @@
         port: "{{ item | regex_replace('/tcp$', '') | regex_replace('-', ':') }}"
         proto: tcp
       loop: "{{ firewall_ports | default([]) }}"
-      become: yes
+      become: true
       when: firewall_enabled | default(true)
 
   rescue:

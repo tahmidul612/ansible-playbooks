@@ -1,8 +1,8 @@
 ---
 - name: Completely purge Kubernetes and Docker from systems
   hosts: all
-  become: yes
-  gather_facts: yes
+  become: true
+  gather_facts: true
   
   vars:
     confirm_purge: false

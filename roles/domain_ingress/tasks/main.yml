@@ -61,7 +61,7 @@
         - certificate_status.resources[0].status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0
       retries: 30
       delay: 20
-      ignore_errors: yes
+      ignore_errors: true
 
     - name: Display ingress status
       debug:

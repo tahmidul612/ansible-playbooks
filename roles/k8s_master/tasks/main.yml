@@ -15,7 +15,7 @@
           --service-cidr={{ k8s_service_subnet }} \
           --cri-socket={{ cri_socket }} \
           --kubernetes-version={{ k8s_version }}
-      become: yes
+      become: true
       when: not k8s_initialized.stat.exists
       register: kubeadm_init
 
@@ -35,7 +35,7 @@
         group: "{{ ansible_user }}"
         mode: '0644'
         remote_src: yes
-      become: yes
+      become: true
 
     - name: Create .kube directory for root
       file:
@@ -44,7 +44,7 @@
         owner: root
         group: root
         mode: '0755'
-      become: yes
+      become: true
 
     - name: Copy admin.conf to root's kube config
       copy:
@@ -54,7 +54,7 @@
         group: root
         mode: '0644'
         remote_src: yes
-      become: yes
+      become: true
 
     - name: Install Calico CNI
       shell: |
@@ -74,7 +74,7 @@
     - name: Generate join command for worker nodes
       shell: kubeadm token create --print-join-command
       register: join_command
-      become: yes
+      become: true
 
     - name: Save join command to fact
       set_fact:
@@ -85,7 +85,7 @@
         content: "{{ k8s_join_command }} --cri-socket={{ cri_socket }}"
         dest: "/tmp/k8s_join_command.sh"
         mode: '0755'
-      become: yes
+      become: true
 
     - name: Store join command for all hosts
       add_host:

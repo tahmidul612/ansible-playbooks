@@ -1,7 +1,7 @@
 ---
 - name: Deploy applications with proper RBAC and ingress
   hosts: k8s_master[0]
-  gather_facts: no
+  gather_facts: false
   
   vars:
     applications:
@@ -28,12 +28,20 @@
           nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
 
   tasks:
-    - name: Create application namespaces
+    - name: Create application namespaces with Helm labels
       kubernetes.core.k8s:
-        name: "{{ item }}"
-        api_version: v1
-        kind: Namespace
         state: present
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ item }}"
+            labels:
+              app.kubernetes.io/managed-by: Helm
+              name: "{{ item }}"
+            annotations:
+              meta.helm.sh/release-name: "{{ item }}"
+              meta.helm.sh/release-namespace: "{{ item }}"
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       loop: "{{ app_namespaces }}"

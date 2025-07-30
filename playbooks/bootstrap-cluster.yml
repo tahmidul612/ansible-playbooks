@@ -1,8 +1,8 @@
 ---
 - name: Bootstrap production Kubernetes cluster
   hosts: k8s_cluster
-  become: yes
-  gather_facts: yes
+  become: true
+  gather_facts: true
   
   pre_tasks:
     - name: Validate inventory configuration
@@ -34,8 +34,8 @@
 
 - name: Initialize master node
   hosts: k8s_master
-  become: yes
-  gather_facts: yes
+  become: true
+  gather_facts: true
   
   tasks:
     - name: Initialize Kubernetes cluster
@@ -44,8 +44,8 @@
 
 - name: Join worker nodes
   hosts: k8s_workers
-  become: yes
-  gather_facts: yes
+  become: true
+  gather_facts: true
   
   tasks:
     - name: Join workers to cluster
@@ -54,8 +54,8 @@
 
 - name: Deploy cluster components
   hosts: k8s_master
-  become: yes
-  gather_facts: yes
+  become: true
+  gather_facts: true
   
   tasks:
     - name: Install MetalLB load balancer
@@ -75,7 +75,7 @@
 
 - name: Post-deployment validation
   hosts: k8s_master[0]
-  gather_facts: no
+  gather_facts: false
   
   tasks:
     - name: Wait for all nodes to be ready

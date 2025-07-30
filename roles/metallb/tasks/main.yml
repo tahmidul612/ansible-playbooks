@@ -8,7 +8,7 @@
           - pyyaml>=5.4
         state: present
         executable: pip3
-      become: yes
+      become: true
     - name: Create metallb-system namespace
       kubernetes.core.k8s:
         name: metallb-system
@@ -23,7 +23,7 @@
         url: "https://raw.githubusercontent.com/metallb/metallb/{{ metallb_version }}/config/manifests/metallb-native.yaml"
         dest: "/tmp/metallb-native.yaml"
         mode: '0644'
-      become: yes
+      become: true
 
     - name: Apply MetalLB manifest
       kubernetes.core.k8s:
@@ -121,7 +121,7 @@
             ipAddressPools:
               - default-pool
         mode: '0644'
-      become: yes
+      become: true
 
     - name: Delete MetalLB webhook configuration (workaround for webhook timeout)
       shell: |

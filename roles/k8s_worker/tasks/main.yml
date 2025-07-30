@@ -16,7 +16,7 @@
     - name: Join worker node to cluster
       shell: |
         {{ join_command_file.content | b64decode }}
-      become: yes
+      become: true
       when: not node_joined.stat.exists
       register: join_result
 
