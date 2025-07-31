@@ -4,6 +4,10 @@
   gather_facts: false
   
   vars:
+    app_namespaces:
+      - doc-director
+      - doc-chain-backend
+    
     applications:
       - name: doc-director
         namespace: doc-director
@@ -35,16 +39,16 @@
           apiVersion: v1
           kind: Namespace
           metadata:
-            name: "{{ item }}"
+            name: "{{ item.namespace }}"
             labels:
               app.kubernetes.io/managed-by: Helm
-              name: "{{ item }}"
+              name: "{{ item.namespace }}"
             annotations:
-              meta.helm.sh/release-name: "{{ item }}"
-              meta.helm.sh/release-namespace: "{{ item }}"
+              meta.helm.sh/release-name: "{{ item.namespace }}"
+              meta.helm.sh/release-namespace: "{{ item.namespace }}"
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      loop: "{{ app_namespaces }}"
+      loop: "{{ applications }}"
 
     - name: Create ServiceAccount for each application
       kubernetes.core.k8s:

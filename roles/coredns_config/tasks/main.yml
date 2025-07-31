@@ -1,0 +1,181 @@
+---
+- name: Configure CoreDNS for proper external DNS resolution
+  block:
+    - name: Check if cluster is initialized
+      stat:
+        path: /etc/kubernetes/admin.conf
+      register: k8s_initialized
+
+    - name: Skip CoreDNS configuration if cluster not initialized
+      debug:
+        msg: "Kubernetes cluster not initialized yet, skipping CoreDNS configuration"
+      when: not k8s_initialized.stat.exists
+
+    - name: Configure CoreDNS when cluster is ready
+      block:
+        - name: Wait for CoreDNS deployment to be available
+          kubernetes.core.k8s_info:
+            api_version: apps/v1
+            kind: Deployment
+            name: coredns
+            namespace: kube-system
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: coredns_deployment
+          until: 
+            - coredns_deployment.resources | length > 0
+            - coredns_deployment.resources[0].status.readyReplicas is defined
+            - coredns_deployment.resources[0].status.readyReplicas > 0
+          retries: 30
+          delay: 10
+
+        - name: Detect DNS servers from system
+          block:
+            - name: Check for systemd-resolved
+              command: resolvectl status
+              register: resolvectl_output
+              failed_when: false
+              changed_when: false
+
+            - name: Extract DNS servers from resolvectl
+              set_fact:
+                detected_dns_servers: >-
+                  {{
+                    (resolvectl_output.stdout | regex_findall('DNS Servers: ([0-9.]+)', multiline=True) | first | default('')) 
+                    if resolvectl_output.rc == 0 
+                    else []
+                  }}
+              when: resolvectl_output.rc == 0
+
+            - name: Use detected DNS servers if available
+              set_fact:
+                dns_servers: "{{ [detected_dns_servers] + dns_servers }}"
+              when: 
+                - detected_dns_servers is defined
+                - detected_dns_servers != ''
+                - detected_dns_servers != '127.0.0.53'
+
+        - name: Generate CoreDNS configuration
+          set_fact:
+            coredns_config: "{{ lookup('template', 'Corefile.j2') }}"
+
+        - name: Update CoreDNS ConfigMap
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: v1
+              kind: ConfigMap
+              metadata:
+                name: coredns
+                namespace: kube-system
+              data:
+                Corefile: "{{ coredns_config }}"
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: coredns_configmap_result
+
+        - name: Restart CoreDNS deployment to apply new configuration
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: coredns
+                namespace: kube-system
+                annotations:
+                  kubectl.kubernetes.io/restartedAt: "{{ ansible_date_time.iso8601 }}"
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: coredns_configmap_result.changed
+
+        - name: Wait for CoreDNS pods to be ready after restart
+          kubernetes.core.k8s_info:
+            api_version: apps/v1
+            kind: Deployment
+            name: coredns
+            namespace: kube-system
+            wait: true
+            wait_condition:
+              type: Available
+              status: "True"
+            wait_timeout: 300
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: coredns_configmap_result.changed
+
+        - name: Test DNS resolution from cluster
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: dns-test-temp
+                namespace: default
+              spec:
+                restartPolicy: Never
+                containers:
+                - name: dns-test
+                  image: busybox:latest
+                  command: ['sh', '-c']
+                  args: ['nslookup google.com && nslookup acme-v02.api.letsencrypt.org && echo "DNS_TEST_SUCCESS"']
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: coredns_configmap_result.changed
+
+        - name: Wait for DNS test to complete
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Pod
+            name: dns-test-temp
+            namespace: default
+            wait: true
+            wait_condition:
+              type: PodReadyCondition
+              status: "False"
+            wait_timeout: 60
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: coredns_configmap_result.changed
+          ignore_errors: true
+
+        - name: Get DNS test results
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Pod
+            name: dns-test-temp
+            namespace: default
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: dns_test_pod
+          when: coredns_configmap_result.changed
+
+        - name: Clean up DNS test pod
+          kubernetes.core.k8s:
+            state: absent
+            api_version: v1
+            kind: Pod
+            name: dns-test-temp
+            namespace: default
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: coredns_configmap_result.changed
+          ignore_errors: true
+
+        - name: Display CoreDNS configuration status
+          debug:
+            msg: 
+              - "CoreDNS configuration updated successfully"
+              - "DNS servers configured: {{ dns_servers | join(', ') }}"
+              - "DNS test status: {{ 'PASSED' if (dns_test_pod.resources[0].status.phase | default('')) == 'Succeeded' else 'FAILED' }}"
+          when: coredns_configmap_result.changed
+
+      when: k8s_initialized.stat.exists
+
+  rescue:
+    - name: CoreDNS configuration failed
+      debug:
+        msg: "Failed to configure CoreDNS. DNS resolution issues may persist. Check cluster status and retry."
+      
+  when: coredns_enabled | default(true)

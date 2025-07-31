@@ -93,7 +93,7 @@
           {%- set _ = public_ips.append(hostvars[host]['public_ip'] + '/32') -%}
           {%- endif -%}
           {%- endfor -%}
-          {{ public_ips | join(',') if public_ips | length > 0 else hostvars[groups['k8s_workers'][0]]['public_ip'] + '/32' }}
+          {{ public_ips if public_ips | length > 0 else [hostvars[groups['k8s_workers'][0]]['public_ip'] + '/32'] }}
           {%- else -%}
           {{ metallb_ip_range }}
           {%- endif -%}
@@ -110,7 +110,15 @@
             namespace: metallb-system
           spec:
             addresses:
-              - "{{ metallb_pool_ips }}"
+          {% if metallb_pool_ips is string %}
+          {% for ip in metallb_pool_ips.split(',') %}
+              - "{{ ip.strip() }}"
+          {% endfor %}
+          {% else %}
+          {% for ip in metallb_pool_ips %}
+              - "{{ ip }}"
+          {% endfor %}
+          {% endif %}
           ---
           apiVersion: metallb.io/v1beta1
           kind: L2Advertisement

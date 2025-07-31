@@ -58,6 +58,11 @@
   gather_facts: true
   
   tasks:
+    - name: Configure CoreDNS for proper external DNS resolution
+      include_role:
+        name: coredns_config
+      when: coredns_enabled | default(true)
+
     - name: Install MetalLB load balancer
       include_role:
         name: metallb

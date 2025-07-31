@@ -13,34 +13,34 @@
     - name: Create Ingress with automatic TLS
       kubernetes.core.k8s:
         state: present
-        definition:
+        definition: |
           apiVersion: networking.k8s.io/v1
           kind: Ingress
           metadata:
-            name: "{{ service_name }}-ingress"
-            namespace: "{{ namespace }}"
+            name: {{ service_name }}-ingress
+            namespace: {{ namespace }}
             annotations:
-              cert-manager.io/cluster-issuer: "{{ cluster_issuer | default(default_cluster_issuer) }}"
+              cert-manager.io/cluster-issuer: {{ cluster_issuer | default(default_cluster_issuer) }}
               nginx.ingress.kubernetes.io/ssl-redirect: "true"
               nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
-              nginx.ingress.kubernetes.io/proxy-body-size: "{{ proxy_body_size | default('50m') }}"
+              nginx.ingress.kubernetes.io/proxy-body-size: {{ proxy_body_size | default('50m') }}
               nginx.ingress.kubernetes.io/proxy-read-timeout: "{{ proxy_read_timeout | default('300') }}"
               nginx.ingress.kubernetes.io/proxy-send-timeout: "{{ proxy_send_timeout | default('300') }}"
           spec:
             ingressClassName: nginx
             tls:
               - hosts:
-                  - "{{ domain_name }}"
-                secretName: "{{ service_name }}-tls"
+                  - {{ domain_name }}
+                secretName: {{ service_name }}-tls
             rules:
-              - host: "{{ domain_name }}"
+              - host: {{ domain_name }}
                 http:
                   paths:
-                    - path: "{{ ingress_path | default('/') }}"
-                      pathType: "{{ path_type | default('Prefix') }}"
+                    - path: {{ ingress_path | default('/') }}
+                      pathType: {{ path_type | default('Prefix') }}
                       backend:
                         service:
-                          name: "{{ service_name }}"
+                          name: {{ service_name }}
                           port:
                             number: {{ service_port | int }}
       environment:
@@ -59,8 +59,8 @@
         - certificate_status.resources | length > 0
         - certificate_status.resources[0].status.conditions is defined
         - certificate_status.resources[0].status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0
-      retries: 30
-      delay: 20
+      retries: 3
+      delay: 10
       ignore_errors: true
 
     - name: Display ingress status

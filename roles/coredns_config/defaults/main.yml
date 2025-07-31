@@ -1,0 +1,20 @@
+---
+# CoreDNS configuration defaults
+coredns_enabled: true
+
+# DNS servers to use (Azure DNS + Google DNS as fallback)
+dns_servers:
+  - "{{ azure_dns_server | default('168.63.129.16') }}"  # Azure DNS
+  - "8.8.8.8"     # Google DNS primary
+  - "8.8.4.4"     # Google DNS secondary
+
+# Custom DNS servers can be overridden in group_vars
+custom_dns_servers: []
+
+# CoreDNS configuration parameters
+coredns_max_concurrent: 1000
+coredns_cache_ttl: 30
+coredns_health_lameduck: 5
+
+# Wait time after CoreDNS restart
+coredns_restart_wait: 30
