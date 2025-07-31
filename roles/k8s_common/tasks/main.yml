@@ -173,6 +173,18 @@
       notify:
         - restart kubelet
 
+    - name: Configure kubelet node IP to use Tailscale IP
+      copy:
+        dest: /etc/systemd/system/kubelet.service.d/20-node-ip.conf
+        content: |
+          [Service]
+          Environment="KUBELET_EXTRA_ARGS=--container-runtime-endpoint={{ cri_socket }} --node-ip={{ internal_ip }}"
+        mode: '0644'
+      become: true
+      when: internal_ip is defined
+      notify:
+        - restart kubelet
+
     - name: Create kubelet working directory
       file:
         path: /var/lib/kubelet
