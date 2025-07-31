@@ -1,0 +1,28 @@
+---
+# cert-manager default configuration
+cert_manager_version: "v1.13.0"
+cert_manager_namespace: "cert-manager"
+
+# ACME configuration
+acme_email: "admin@tahmidul612.com"
+acme_server: "https://acme-v02.api.letsencrypt.org/directory"
+acme_staging_server: "https://acme-staging-v02.api.letsencrypt.org/directory"
+
+# ClusterIssuer names
+default_cluster_issuer: "letsencrypt-prod"
+staging_cluster_issuer: "letsencrypt-staging"
+
+# Helm configuration
+helm_version: "3.12.3"
+
+# Resource limits
+cert_manager_resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    cpu: 100m
+    memory: 128Mi
+
+# Webhook configuration
+webhook_timeout_seconds: 30
