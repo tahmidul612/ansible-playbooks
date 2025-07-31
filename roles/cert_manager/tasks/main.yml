@@ -1,5 +1,5 @@
 ---
-- name: Install and configure cert-manager
+- name: Install and configure cert-manager for automatic Let's Encrypt certificates
   block:
     - name: Ensure Python Kubernetes library is installed
       pip:
@@ -9,6 +9,7 @@
         state: present
         executable: pip3
       become: true
+
     - name: Install Helm if not present
       shell: |
         curl https://get.helm.sh/helm-v{{ helm_version }}-linux-amd64.tar.gz | tar -xzf -
@@ -25,12 +26,11 @@
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
     - name: Update Helm repositories
-      shell: |
-        helm repo update
+      shell: helm repo update
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
-    - name: Install cert-manager using Helm
+    - name: Install cert-manager using Helm with proper configuration
       kubernetes.core.helm:
         name: cert-manager
         chart_ref: jetstack/cert-manager
@@ -41,6 +41,31 @@
           global:
             leaderElection:
               namespace: cert-manager
+          webhook:
+            timeoutSeconds: 30
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          cainjector:
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                cpu: 100m
+                memory: 128Mi
+          webhook:
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                cpu: 100m
+                memory: 128Mi
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
@@ -60,92 +85,53 @@
       retries: 30
       delay: 10
 
-    - name: Delete cert-manager webhook configuration (workaround for webhook timeout)
-      shell: |
-        kubectl delete validatingwebhookconfiguration cert-manager-webhook 2>/dev/null || true
-        kubectl delete mutatingwebhookconfiguration cert-manager-webhook 2>/dev/null || true
-      environment:
-        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      register: webhook_delete
-      changed_when: "'deleted' in webhook_delete.stdout"
-
-    - name: Test DNS resolution for Let's Encrypt
-      shell: |
-        kubectl run dns-test-le --image=busybox --restart=Never --rm --timeout=60s -- sh -c "nslookup acme-v02.api.letsencrypt.org && nslookup acme-staging-v02.api.letsencrypt.org && echo 'DNS_SUCCESS'" 2>/dev/null || echo "DNS_FAILED"
-      environment:
-        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      register: dns_test
-      changed_when: false
-
-    - name: Display DNS test results
-      debug:
-        msg: "DNS test result: {{ dns_test.stdout }}"
-
-    - name: Restart cert-manager pods to pick up DNS changes
-      shell: |
-        kubectl rollout restart deployment/cert-manager -n cert-manager
-        kubectl rollout restart deployment/cert-manager-cainjector -n cert-manager  
-        kubectl rollout restart deployment/cert-manager-webhook -n cert-manager
-      environment:
-        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      register: restart_result
-      changed_when: true
-
-    - name: Wait for cert-manager pods to be ready after restart
-      kubernetes.core.k8s_info:
-        api_version: v1
-        kind: Pod
-        namespace: cert-manager
-        label_selectors:
-          - app.kubernetes.io/instance=cert-manager
-      environment:
-        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      register: cert_manager_pods_restarted
-      until: 
-        - cert_manager_pods_restarted.resources | length > 0
-        - cert_manager_pods_restarted.resources | selectattr('status.phase', 'equalto', 'Running') | list | length == cert_manager_pods_restarted.resources | length
-      retries: 30
-      delay: 10
-
-    - name: Create ACME ClusterIssuer for Let's Encrypt staging using kubectl
-      shell: |
-        kubectl apply -f - <<EOF
-        apiVersion: cert-manager.io/v1
-        kind: ClusterIssuer
-        metadata:
-          name: letsencrypt-staging
-        spec:
-          acme:
-            server: https://acme-staging-v02.api.letsencrypt.org/directory
-            email: "{{ acme_email }}"
-            privateKeySecretRef:
-              name: letsencrypt-staging
-            solvers:
-            - http01:
-                ingress:
-                  class: nginx
-        EOF
+    - name: Create Let's Encrypt staging ClusterIssuer
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: cert-manager.io/v1
+          kind: ClusterIssuer
+          metadata:
+            name: letsencrypt-staging
+          spec:
+            acme:
+              server: https://acme-staging-v02.api.letsencrypt.org/directory
+              email: "{{ acme_email }}"
+              privateKeySecretRef:
+                name: letsencrypt-staging
+              solvers:
+                - http01:
+                    ingress:
+                      class: nginx
+                      podTemplate:
+                        spec:
+                          nodeSelector:
+                            "kubernetes.io/os": linux
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
-    - name: Create ACME ClusterIssuer for Let's Encrypt production using kubectl
-      shell: |
-        kubectl apply -f - <<EOF
-        apiVersion: cert-manager.io/v1
-        kind: ClusterIssuer
-        metadata:
-          name: letsencrypt-prod
-        spec:
-          acme:
-            server: "{{ acme_server }}"
-            email: "{{ acme_email }}"
-            privateKeySecretRef:
-              name: letsencrypt-prod
-            solvers:
-            - http01:
-                ingress:
-                  class: nginx
-        EOF
+    - name: Create Let's Encrypt production ClusterIssuer
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: cert-manager.io/v1
+          kind: ClusterIssuer
+          metadata:
+            name: letsencrypt-prod
+          spec:
+            acme:
+              server: "{{ acme_server }}"
+              email: "{{ acme_email }}"
+              privateKeySecretRef:
+                name: letsencrypt-prod
+              solvers:
+                - http01:
+                    ingress:
+                      class: nginx
+                      podTemplate:
+                        spec:
+                          nodeSelector:
+                            "kubernetes.io/os": linux
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
@@ -162,12 +148,11 @@
         - cluster_issuer_status.resources[0].status is defined
         - cluster_issuer_status.resources[0].status.conditions is defined
         - cluster_issuer_status.resources[0].status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0
-      retries: 10
-      delay: 30
+      retries: 15
+      delay: 20
       loop:
         - letsencrypt-staging
         - letsencrypt-prod
-      ignore_errors: true
 
     - name: Verify cert-manager installation
       kubernetes.core.k8s_info:
@@ -181,20 +166,7 @@
       debug:
         msg: 
           - "cert-manager installed successfully with {{ cluster_issuers.resources | length }} ClusterIssuer(s)"
-          - "ClusterIssuer statuses:"
-          - "{% for issuer in cluster_issuers.resources %}{{ issuer.metadata.name }}: {{ 'Ready' if issuer.status.conditions is defined and (issuer.status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0) else 'Not Ready' }}{% endfor %}"
-
-    - name: Clean up any failed certificate resources
-      shell: |
-        kubectl delete certificates --all --all-namespaces --ignore-not-found=true
-        kubectl delete certificaterequests --all --all-namespaces --ignore-not-found=true  
-        kubectl delete orders --all --all-namespaces --ignore-not-found=true
-        kubectl delete challenges --all --all-namespaces --ignore-not-found=true
-      environment:
-        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
-      register: cleanup_result
-      changed_when: "'deleted' in cleanup_result.stdout"
-      ignore_errors: true
+          - "Ready ClusterIssuers: {{ cluster_issuers.resources | selectattr('status.conditions', 'defined') | selectattr('status.conditions', 'selectattr', 'type', 'equalto', 'Ready') | selectattr('status.conditions', 'selectattr', 'status', 'equalto', 'True') | list | length }}"
 
   rescue:
     - name: cert-manager installation failed
