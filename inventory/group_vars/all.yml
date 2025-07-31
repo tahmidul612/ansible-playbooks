@@ -27,12 +27,14 @@ metallb_version: "v0.13.7"
 metallb_ip_range: "{{ ansible_default_ipv4.network | regex_replace('\\.0$', '') }}.200-{{ ansible_default_ipv4.network | regex_replace('\\.0$', '') }}.250"
 use_public_ips: true  # Use public IPs for external LoadBalancer access
 
-# cert-manager configuration
+# cert-manager configuration for automatic Let's Encrypt SSL certificates
 cert_manager_enabled: true
 cert_manager_version: "v1.13.0"
 acme_email: "admin@tahmidul612.com"  # Override in production
 acme_server: "https://acme-v02.api.letsencrypt.org/directory"
-default_cluster_issuer: "letsencrypt-prod"  # Centralized issuer name
+acme_staging_server: "https://acme-staging-v02.api.letsencrypt.org/directory"
+default_cluster_issuer: "letsencrypt-prod"  # Default for production certificates
+staging_cluster_issuer: "letsencrypt-staging"  # For testing certificates
 
 # nginx-ingress configuration
 nginx_ingress_enabled: true
