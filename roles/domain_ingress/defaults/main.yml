@@ -1,0 +1,21 @@
+---
+# Domain ingress default configuration
+default_cluster_issuer: "letsencrypt-prod"
+staging_cluster_issuer: "letsencrypt-staging"
+
+# Ingress configuration defaults
+ingress_path: "/"
+path_type: "Prefix"
+
+# Proxy settings
+proxy_body_size: "50m"
+proxy_read_timeout: "300"
+proxy_send_timeout: "300"
+
+# SSL settings
+ssl_redirect: true
+force_ssl_redirect: true
+
+# Certificate wait settings
+certificate_wait_retries: 10
+certificate_wait_delay: 15
