@@ -43,6 +43,13 @@
               namespace: cert-manager
           webhook:
             timeoutSeconds: 30
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                cpu: 100m
+                memory: 128Mi
           resources:
             requests:
               cpu: 10m
@@ -51,14 +58,6 @@
               cpu: 100m
               memory: 128Mi
           cainjector:
-            resources:
-              requests:
-                cpu: 10m
-                memory: 32Mi
-              limits:
-                cpu: 100m
-                memory: 128Mi
-          webhook:
             resources:
               requests:
                 cpu: 10m
