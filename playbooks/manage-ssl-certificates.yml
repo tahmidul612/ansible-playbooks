@@ -1,0 +1,236 @@
+---
+- name: Manage SSL/TLS Certificates with Let's Encrypt
+  hosts: k8s_master
+  become: false
+  gather_facts: true
+  vars:
+    certificate_operations:
+      - check_status
+      - issue_certificates
+      - renew_certificates
+      - cleanup_failed
+  
+  tasks:
+    - name: Check cert-manager status
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Pod
+        namespace: cert-manager
+        label_selectors:
+          - app.kubernetes.io/instance=cert-manager
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: cert_manager_pods
+
+    - name: Verify cert-manager is running
+      assert:
+        that:
+          - cert_manager_pods.resources | length > 0
+          - cert_manager_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length == cert_manager_pods.resources | length
+        fail_msg: "cert-manager is not running properly. Please check the deployment."
+
+    - name: Check ClusterIssuer status
+      kubernetes.core.k8s_info:
+        api_version: cert-manager.io/v1
+        kind: ClusterIssuer
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: cluster_issuers
+
+    - name: Display ClusterIssuer status
+      debug:
+        msg: |
+          ClusterIssuer Status:
+          {% for issuer in cluster_issuers.resources %}
+          - {{ issuer.metadata.name }}: {{ 'Ready' if issuer.status.conditions is defined and (issuer.status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0) else 'Not Ready' }}
+          {% endfor %}
+
+    - name: Get all certificates across namespaces
+      kubernetes.core.k8s_info:
+        api_version: cert-manager.io/v1
+        kind: Certificate
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: all_certificates
+
+    - name: Display certificate status
+      debug:
+        msg: |
+          SSL Certificate Status ({{ all_certificates.resources | length }} total):
+          {% for cert in all_certificates.resources %}
+          - {{ cert.metadata.name }} ({{ cert.metadata.namespace }}):
+            Domain: {{ cert.spec.dnsNames | join(', ') }}
+            Status: {{ 'Ready' if cert.status.conditions is defined and (cert.status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0) else 'Pending/Failed' }}
+            Valid Until: {{ cert.status.notAfter | default('Not issued') }}
+          {% endfor %}
+
+    - name: Check for failed certificates
+      set_fact:
+        failed_certificates: |
+          {{
+            all_certificates.resources | selectattr('status.conditions', 'defined') |
+            rejectattr('status.conditions', 'selectattr', 'type', 'equalto', 'Ready') |
+            rejectattr('status.conditions', 'selectattr', 'status', 'equalto', 'True') |
+            list
+          }}
+
+    - name: Display failed certificates
+      debug:
+        msg: |
+          Failed Certificates ({{ failed_certificates | length }}):
+          {% for cert in failed_certificates %}
+          - {{ cert.metadata.name }} ({{ cert.metadata.namespace }}): 
+            Issue: {{ cert.status.conditions | selectattr('type', 'equalto', 'Ready') | map(attribute='message') | join(', ') | default('Unknown issue') }}
+          {% endfor %}
+      when: failed_certificates | length > 0
+
+    - name: Check certificate challenges
+      kubernetes.core.k8s_info:
+        api_version: acme.cert-manager.io/v1
+        kind: Challenge
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: active_challenges
+
+    - name: Display active challenges
+      debug:
+        msg: |
+          Active ACME Challenges ({{ active_challenges.resources | length }}):
+          {% for challenge in active_challenges.resources %}
+          - {{ challenge.metadata.name }} ({{ challenge.metadata.namespace }}):
+            Domain: {{ challenge.spec.dnsName }}
+            Status: {{ challenge.status.state | default('Unknown') }}
+            Reason: {{ challenge.status.reason | default('N/A') }}
+          {% endfor %}
+      when: active_challenges.resources | length > 0
+
+    - name: Check certificate orders
+      kubernetes.core.k8s_info:
+        api_version: acme.cert-manager.io/v1
+        kind: Order
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: certificate_orders
+
+    - name: Display certificate orders
+      debug:
+        msg: |
+          Certificate Orders ({{ certificate_orders.resources | length }}):
+          {% for order in certificate_orders.resources %}
+          - {{ order.metadata.name }} ({{ order.metadata.namespace }}):
+            Status: {{ order.status.state | default('Unknown') }}
+            Reason: {{ order.status.reason | default('N/A') }}
+          {% endfor %}
+      when: certificate_orders.resources | length > 0
+
+    - name: Force certificate renewal for expired or near-expiry certificates
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: "{{ item.metadata.name }}"
+            namespace: "{{ item.metadata.namespace }}"
+            annotations:
+              cert-manager.io/force-renewal: "{{ ansible_date_time.epoch }}"
+          spec: "{{ item.spec }}"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      loop: "{{ all_certificates.resources }}"
+      when: 
+        - force_renewal is defined and force_renewal | bool
+        - item.status.notAfter is defined
+        - (item.status.notAfter | to_datetime('%Y-%m-%dT%H:%M:%SZ')).timestamp() < (ansible_date_time.epoch | int + 7 * 24 * 3600)  # Renew if expires within 7 days
+
+    - name: Clean up failed certificate resources
+      block:
+        - name: Remove failed certificate requests
+          kubernetes.core.k8s:
+            state: absent
+            api_version: cert-manager.io/v1
+            kind: CertificateRequest
+            name: "{{ item.metadata.name }}"
+            namespace: "{{ item.metadata.namespace }}"
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          loop: "{{ certificate_orders.resources }}"
+          when: 
+            - cleanup_failed is defined and cleanup_failed | bool
+            - item.status.state is defined
+            - item.status.state in ['invalid', 'errored']
+
+        - name: Remove failed orders
+          kubernetes.core.k8s:
+            state: absent
+            api_version: acme.cert-manager.io/v1
+            kind: Order
+            name: "{{ item.metadata.name }}"
+            namespace: "{{ item.metadata.namespace }}"
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          loop: "{{ certificate_orders.resources }}"
+          when: 
+            - cleanup_failed is defined and cleanup_failed | bool
+            - item.status.state is defined
+            - item.status.state in ['invalid', 'errored']
+
+        - name: Remove failed challenges
+          kubernetes.core.k8s:
+            state: absent
+            api_version: acme.cert-manager.io/v1
+            kind: Challenge
+            name: "{{ item.metadata.name }}"
+            namespace: "{{ item.metadata.namespace }}"
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          loop: "{{ active_challenges.resources }}"
+          when: 
+            - cleanup_failed is defined and cleanup_failed | bool
+            - item.status.state is defined
+            - item.status.state in ['invalid', 'errored']
+      when: cleanup_failed is defined and cleanup_failed | bool
+
+    - name: Verify DNS resolution for all certificate domains
+      shell: |
+        nslookup {{ item }} | grep -q "Address:" && echo "{{ item }}: DNS_OK" || echo "{{ item }}: DNS_FAILED"
+      register: dns_verification
+      changed_when: false
+      ignore_errors: true
+      loop: |
+        {{
+          all_certificates.resources |
+          map(attribute='spec.dnsNames') |
+          flatten |
+          unique |
+          list
+        }}
+      when: verify_dns is defined and verify_dns | bool
+
+    - name: Display DNS verification results
+      debug:
+        msg: |
+          DNS Verification Results:
+          {% for result in dns_verification.results %}
+          {{ result.stdout }}
+          {% endfor %}
+      when: 
+        - verify_dns is defined and verify_dns | bool
+        - dns_verification.results is defined
+
+    - name: Summary of certificate management
+      debug:
+        msg: |
+          🔐 SSL Certificate Management Summary:
+          ✅ cert-manager status: {{ 'Running' if cert_manager_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length == cert_manager_pods.resources | length else 'Not Running' }}
+          📜 Total certificates: {{ all_certificates.resources | length }}
+          ✅ Ready certificates: {{ all_certificates.resources | selectattr('status.conditions', 'defined') | selectattr('status.conditions', 'selectattr', 'type', 'equalto', 'Ready') | selectattr('status.conditions', 'selectattr', 'status', 'equalto', 'True') | list | length }}
+          ❌ Failed certificates: {{ failed_certificates | length }}
+          🔄 Active challenges: {{ active_challenges.resources | length }}
+          📋 Active orders: {{ certificate_orders.resources | length }}
+
+          💡 Usage:
+          - Check status: ansible-playbook manage-ssl-certificates.yml
+          - Force renewal: ansible-playbook manage-ssl-certificates.yml -e force_renewal=true
+          - Clean up failed: ansible-playbook manage-ssl-certificates.yml -e cleanup_failed=true
+          - Verify DNS: ansible-playbook manage-ssl-certificates.yml -e verify_dns=true
