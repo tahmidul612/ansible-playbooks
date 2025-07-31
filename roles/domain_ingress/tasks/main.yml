@@ -1,5 +1,5 @@
 ---
-- name: Create domain-specific Ingress with TLS
+- name: Create domain-specific Ingress with automatic Let's Encrypt TLS
   block:
     - name: Validate required variables
       assert:
@@ -10,43 +10,56 @@
           - namespace is defined
         fail_msg: "Required variables: domain_name, service_name, service_port, namespace"
 
-    - name: Create Ingress with automatic TLS
+    - name: Verify domain DNS resolution before creating certificate
+      shell: |
+        nslookup {{ domain_name }} | grep -q "Address:" && echo "DNS_OK" || echo "DNS_FAILED"
+      register: dns_check
+      changed_when: false
+      ignore_errors: true
+
+    - name: Display DNS check result
+      debug:
+        msg: "DNS resolution for {{ domain_name }}: {{ dns_check.stdout }}"
+
+    - name: Create Ingress with automatic Let's Encrypt TLS
       kubernetes.core.k8s:
         state: present
-        definition: |
+        definition:
           apiVersion: networking.k8s.io/v1
           kind: Ingress
           metadata:
-            name: {{ service_name }}-ingress
-            namespace: {{ namespace }}
+            name: "{{ service_name }}-ingress"
+            namespace: "{{ namespace }}"
             annotations:
-              cert-manager.io/cluster-issuer: {{ cluster_issuer | default(default_cluster_issuer) }}
+              cert-manager.io/cluster-issuer: "{{ cluster_issuer | default(default_cluster_issuer) }}"
               nginx.ingress.kubernetes.io/ssl-redirect: "true"
               nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
-              nginx.ingress.kubernetes.io/proxy-body-size: {{ proxy_body_size | default('50m') }}
+              nginx.ingress.kubernetes.io/proxy-body-size: "{{ proxy_body_size | default('50m') }}"
               nginx.ingress.kubernetes.io/proxy-read-timeout: "{{ proxy_read_timeout | default('300') }}"
               nginx.ingress.kubernetes.io/proxy-send-timeout: "{{ proxy_send_timeout | default('300') }}"
+              # Additional annotations for better cert-manager integration
+              acme.cert-manager.io/http01-edit-in-place: "true"
           spec:
             ingressClassName: nginx
             tls:
               - hosts:
-                  - {{ domain_name }}
-                secretName: {{ service_name }}-tls
+                  - "{{ domain_name }}"
+                secretName: "{{ service_name }}-tls"
             rules:
-              - host: {{ domain_name }}
+              - host: "{{ domain_name }}"
                 http:
                   paths:
-                    - path: {{ ingress_path | default('/') }}
-                      pathType: {{ path_type | default('Prefix') }}
+                    - path: "{{ ingress_path | default('/') }}"
+                      pathType: "{{ path_type | default('Prefix') }}"
                       backend:
                         service:
-                          name: {{ service_name }}
+                          name: "{{ service_name }}"
                           port:
-                            number: {{ service_port | int }}
+                            number: "{{ service_port | int }}"
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
-    - name: Wait for certificate to be ready
+    - name: Wait for Certificate to be automatically created
       kubernetes.core.k8s_info:
         api_version: cert-manager.io/v1
         kind: Certificate
@@ -55,17 +68,55 @@
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       register: certificate_status
-      until: 
-        - certificate_status.resources | length > 0
-        - certificate_status.resources[0].status.conditions is defined
-        - certificate_status.resources[0].status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0
-      retries: 3
-      delay: 10
+      until: certificate_status.resources | length > 0
+      retries: 10
+      delay: 15
       ignore_errors: true
 
-    - name: Display ingress status
+    - name: Check Certificate status and readiness
+      kubernetes.core.k8s_info:
+        api_version: cert-manager.io/v1
+        kind: Certificate
+        name: "{{ service_name }}-tls"
+        namespace: "{{ namespace }}"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: cert_ready_check
+      when: certificate_status.resources | length > 0
+
+    - name: Display certificate status
       debug:
-        msg: "Ingress created for {{ domain_name }} pointing to {{ service_name }}:{{ service_port }} in namespace {{ namespace }}"
+        msg: 
+          - "Certificate {{ service_name }}-tls status:"
+          - "Ready: {{ 'Yes' if cert_ready_check.resources[0].status.conditions is defined and (cert_ready_check.resources[0].status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0) else 'No/Pending' }}"
+          - "Not Before: {{ cert_ready_check.resources[0].status.notBefore | default('Not issued yet') }}"
+          - "Not After: {{ cert_ready_check.resources[0].status.notAfter | default('Not issued yet') }}"
+      when: certificate_status.resources | length > 0 and cert_ready_check.resources is defined
+
+    - name: Check for certificate challenges if certificate is not ready
+      kubernetes.core.k8s_info:
+        api_version: acme.cert-manager.io/v1
+        kind: Challenge
+        namespace: "{{ namespace }}"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: challenges
+      when: certificate_status.resources | length > 0
+
+    - name: Display challenge information if present
+      debug:
+        msg: "Active challenges: {{ challenges.resources | length if challenges.resources is defined else 0 }}"
+      when: challenges is defined
+
+    - name: Display ingress creation success
+      debug:
+        msg: 
+          - "✅ Ingress created successfully:"
+          - "Domain: {{ domain_name }}"
+          - "Service: {{ service_name }}:{{ service_port }}"
+          - "Namespace: {{ namespace }}"
+          - "TLS Secret: {{ service_name }}-tls"
+          - "ClusterIssuer: {{ cluster_issuer | default(default_cluster_issuer) }}"
 
   rescue:
     - name: Ingress creation failed
