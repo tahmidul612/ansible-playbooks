@@ -66,13 +66,21 @@
 
     - name: Check for failed certificates
       set_fact:
-        failed_certificates: |
-          {{
-            all_certificates.resources | selectattr('status.conditions', 'defined') |
-            rejectattr('status.conditions', 'selectattr', 'type', 'equalto', 'Ready') |
-            rejectattr('status.conditions', 'selectattr', 'status', 'equalto', 'True') |
-            list
-          }}
+        failed_certificates: "{{ failed_certs }}"
+      vars:
+        failed_certs: |
+          {%- set failed_list = [] -%}
+          {%- for cert in all_certificates.resources -%}
+            {%- if cert.status.conditions is defined -%}
+              {%- set ready_conditions = cert.status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list -%}
+              {%- if ready_conditions | length == 0 -%}
+                {%- set _ = failed_list.append(cert) -%}
+              {%- endif -%}
+            {%- else -%}
+              {%- set _ = failed_list.append(cert) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ failed_list }}
 
     - name: Display failed certificates
       debug:
@@ -218,13 +226,29 @@
         - verify_dns is defined and verify_dns | bool
         - dns_verification.results is defined
 
+    - name: Calculate ready certificates count
+      set_fact:
+        ready_cert_count: "{{ ready_certs | length }}"
+      vars:
+        ready_certs: |
+          {%- set ready_list = [] -%}
+          {%- for cert in all_certificates.resources -%}
+            {%- if cert.status.conditions is defined -%}
+              {%- set ready_conditions = cert.status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list -%}
+              {%- if ready_conditions | length > 0 -%}
+                {%- set _ = ready_list.append(cert) -%}
+              {%- endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ ready_list }}
+
     - name: Summary of certificate management
       debug:
         msg: |
           🔐 SSL Certificate Management Summary:
           ✅ cert-manager status: {{ 'Running' if cert_manager_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length == cert_manager_pods.resources | length else 'Not Running' }}
           📜 Total certificates: {{ all_certificates.resources | length }}
-          ✅ Ready certificates: {{ all_certificates.resources | selectattr('status.conditions', 'defined') | selectattr('status.conditions', 'selectattr', 'type', 'equalto', 'Ready') | selectattr('status.conditions', 'selectattr', 'status', 'equalto', 'True') | list | length }}
+          ✅ Ready certificates: {{ ready_cert_count }}
           ❌ Failed certificates: {{ failed_certificates | length }}
           🔄 Active challenges: {{ active_challenges.resources | length }}
           📋 Active orders: {{ certificate_orders.resources | length }}
