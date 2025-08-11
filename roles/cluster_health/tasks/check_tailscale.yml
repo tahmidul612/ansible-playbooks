@@ -23,7 +23,7 @@
 - name: Parse Tailscale status
   ansible.builtin.set_fact:
     tailscale_status: "{{ tailscale_status_json.stdout | from_json }}"
-  when: 
+  when:
     - tailscale_installed.rc == 0
     - tailscale_status_json is defined
     - tailscale_status_json.rc is defined
@@ -46,7 +46,7 @@
   failed_when: false
   changed_when: false
   loop: "{{ groups['all'] }}"
-  when: 
+  when:
     - item != inventory_hostname
     - hostvars[item]['tailscale_ip'] is defined
 
@@ -64,10 +64,10 @@
 - name: Set internal IP from Tailscale
   ansible.builtin.set_fact:
     internal_ip: "{{ tailscale_ip.stdout }}"
-  when: 
+  when:
     - tailscale_installed.rc == 0
     - tailscale_ip is defined
-    - tailscale_ip.rc == 0 
+    - tailscale_ip.rc == 0
     - tailscale_ip.stdout != ''
 
 - name: Determine overall Tailscale health

@@ -3,7 +3,8 @@
 
 - name: Check MetalLB controller status
   ansible.builtin.shell: |
-    kubectl get deployment -n {{ metallb_namespace }} controller -o jsonpath='{.status.readyReplicas}'
+    kubectl get deployment -n {{ metallb_namespace }} controller \
+      -o jsonpath='{.status.readyReplicas}'
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
   become_user: "{{ ansible_user }}"
@@ -12,7 +13,8 @@
 
 - name: Check MetalLB speaker status
   ansible.builtin.shell: |
-    kubectl get daemonset -n {{ metallb_namespace }} speaker -o jsonpath='{.status.numberReady}'
+    kubectl get daemonset -n {{ metallb_namespace }} speaker \
+      -o jsonpath='{.status.numberReady}'
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
   become_user: "{{ ansible_user }}"
@@ -28,7 +30,8 @@
     echo -e "\n=== L2Advertisements ==="
     kubectl get l2advertisements -n {{ metallb_namespace }}
     echo -e "\n=== Services with LoadBalancer ==="
-    kubectl get services --all-namespaces -o wide | grep LoadBalancer || echo "No LoadBalancer services found"
+    kubectl get services --all-namespaces \
+      -o wide | grep LoadBalancer || echo "No LoadBalancer services found"
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
   become_user: "{{ ansible_user }}"
@@ -81,7 +84,8 @@
 
 - name: Wait for test service to get external IP
   ansible.builtin.shell: |
-    timeout 60 bash -c 'until kubectl get service metallb-test-service -o jsonpath="{.status.loadBalancer.ingress[0].ip}" | grep -E "^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$"; do sleep 2; done'
+    timeout 60 bash -c 'until kubectl get service metallb-test-service \
+      -o jsonpath="{.status.loadBalancer.ingress[0].ip}" | grep -E "^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$"; do sleep 2; done'
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
   become_user: "{{ ansible_user }}"
@@ -104,30 +108,33 @@
     content: |
       MetalLB Validation Report
       ========================
-      
+
       Validation Date: {{ ansible_date_time.iso8601 }}
       MetalLB Version: {{ metallb_version }}
-      
+
       Component Status:
       - Controller Ready Replicas: {{ controller_status.stdout | default('Unknown') }}
       - Speaker Ready Replicas: {{ speaker_status.stdout | default('Unknown') }}
-      
+
       {% if test_loadbalancer_service | default(false) %}
       LoadBalancer Test:
       - Test Service Created: {{ 'Success' if test_service_creation.rc == 0 else 'Failed' }}
       - External IP Assigned: {{ test_service_ip.stdout if test_service_ip.stdout != '' else 'No IP assigned within timeout' }}
       {% endif %}
-      
+
       Resource Summary:
       {{ metallb_resources.stdout }}
-      
+
       Troubleshooting Commands:
-      - Check MetalLB logs: kubectl logs -n {{ metallb_namespace }} -l app=metallb
-      - Check controller logs: kubectl logs -n {{ metallb_namespace }} -l component=controller
-      - Check speaker logs: kubectl logs -n {{ metallb_namespace }} -l component=speaker
+      - Check MetalLB logs: kubectl logs \
+        -n {{ metallb_namespace }} -l app=metallb
+      - Check controller logs: kubectl logs \
+        -n {{ metallb_namespace }} -l component=controller
+      - Check speaker logs: kubectl logs \
+        -n {{ metallb_namespace }} -l component=speaker
       - List IP pools: kubectl get ipaddresspools -n {{ metallb_namespace }}
       - Check service events: kubectl describe service <service-name>
-      
+
       Common Issues:
       1. No external IP assigned: Check IP pool configuration and network connectivity
       2. IP conflicts: Ensure IP range doesn't overlap with DHCP

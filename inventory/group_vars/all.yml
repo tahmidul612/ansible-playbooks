@@ -21,6 +21,19 @@ cri_dockerd_version: "0.3.4"
 cni_plugin: calico
 calico_version: "v3.26.1"
 
+# DNS configuration - Cloudflare primary with Tailscale fallback
+primary_dns_servers:
+  - "1.1.1.1"         # Cloudflare DNS primary
+  - "1.0.0.1"         # Cloudflare DNS secondary
+  - "100.100.100.100" # Tailscale DNS for internal resolution
+
+# System-wide DNS configuration
+system_dns_config:
+  primary: "1.1.1.1 1.0.0.1"
+  fallback: "100.100.100.100"
+  dnssec: "no"
+  dns_over_tls: "no"
+
 # MetalLB configuration
 metallb_enabled: true
 metallb_version: "v0.13.7"

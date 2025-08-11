@@ -3,14 +3,14 @@
   hosts: all
   become: true
   gather_facts: true
-  
+
   vars:
     confirm_reset: false
     reset_components:
       kubernetes: true
       docker: "{{ reset_docker | default(false) }}"
       tailscale: "{{ reset_tailscale | default(false) }}"
-  
+
   pre_tasks:
     - name: Confirm reset operation
       ansible.builtin.fail:
@@ -25,14 +25,14 @@
           - "Docker: {{ reset_components.docker }}"
           - "Tailscale: {{ reset_components.tailscale }}"
           - "Host: {{ inventory_hostname }}"
-    
+
     - name: Check for held Kubernetes packages
       ansible.builtin.shell: |
         dpkg --get-selections | grep -E '^(kubeadm|kubectl|kubelet)\s+hold' || echo "No held packages"
       register: held_check
       changed_when: false
       when: reset_components.kubernetes
-    
+
     - name: Display held packages
       ansible.builtin.debug:
         msg: "Held packages found: {{ held_check.stdout }}"

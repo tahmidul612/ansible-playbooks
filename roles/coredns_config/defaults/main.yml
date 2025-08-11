@@ -2,11 +2,11 @@
 # CoreDNS configuration defaults
 coredns_enabled: true
 
-# DNS servers to use (Azure DNS + Google DNS as fallback)
+# DNS servers: Cloudflare primary, Tailscale secondary
 dns_servers:
-  - "{{ azure_dns_server | default('168.63.129.16') }}"  # Azure DNS
-  - "8.8.8.8"     # Google DNS primary
-  - "8.8.4.4"     # Google DNS secondary
+  - "1.1.1.1"         # Cloudflare DNS primary
+  - "1.0.0.1"         # Cloudflare DNS secondary
+  - "100.100.100.100" # Tailscale DNS (for internal resolution)
 
 # Custom DNS servers can be overridden in group_vars
 custom_dns_servers: []
@@ -18,3 +18,6 @@ coredns_health_lameduck: 5
 
 # Wait time after CoreDNS restart
 coredns_restart_wait: 30
+
+# Enable DNS logging for debugging
+coredns_enable_logging: false

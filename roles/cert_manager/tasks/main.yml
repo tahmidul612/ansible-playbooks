@@ -10,6 +10,12 @@
         executable: pip3
       become: true
 
+    - name: Ensure jq is installed for JSON parsing
+      package:
+        name: jq
+        state: present
+      become: true
+
     - name: Install Helm if not present
       shell: |
         curl https://get.helm.sh/helm-v{{ helm_version }}-linux-amd64.tar.gz | tar -xzf -
@@ -30,41 +36,20 @@
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
+    - name: Copy cert-manager values file
+      copy:
+        src: cert-manager-values.yaml
+        dest: /tmp/cert-manager-values.yaml
+        mode: '0644'
+
     - name: Install cert-manager using Helm with proper configuration
-      kubernetes.core.helm:
-        name: cert-manager
-        chart_ref: jetstack/cert-manager
-        release_namespace: cert-manager
-        create_namespace: yes
-        values:
-          installCRDs: true
-          global:
-            leaderElection:
-              namespace: cert-manager
-          webhook:
-            timeoutSeconds: 30
-            resources:
-              requests:
-                cpu: 10m
-                memory: 32Mi
-              limits:
-                cpu: 100m
-                memory: 128Mi
-          resources:
-            requests:
-              cpu: 10m
-              memory: 32Mi
-            limits:
-              cpu: 100m
-              memory: 128Mi
-          cainjector:
-            resources:
-              requests:
-                cpu: 10m
-                memory: 32Mi
-              limits:
-                cpu: 100m
-                memory: 128Mi
+      shell: |
+        helm upgrade --install cert-manager jetstack/cert-manager \
+          --namespace cert-manager \
+          --create-namespace \
+          --wait=false \
+          --timeout=10m \
+          --values /tmp/cert-manager-values.yaml
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
@@ -78,11 +63,59 @@
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       register: cert_manager_pods
-      until: 
+      until:
         - cert_manager_pods.resources | length > 0
         - cert_manager_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length == cert_manager_pods.resources | length
       retries: 30
       delay: 10
+
+    - name: Wait for cert-manager webhook to be fully ready
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Service
+        name: cert-manager-webhook
+        namespace: cert-manager
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: webhook_service
+      until:
+        - webhook_service.resources | length > 0
+        - webhook_service.resources[0].spec.clusterIP is defined
+      retries: 20
+      delay: 5
+
+    - name: Verify webhook endpoint is accessible
+      shell: |
+        kubectl get endpoints cert-manager-webhook -n cert-manager -o json | \
+        jq -r '.subsets[0].addresses | length'
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: webhook_endpoints
+      until: webhook_endpoints.stdout | int > 0
+      retries: 20
+      delay: 5
+      ignore_errors: true
+
+    - name: Wait for webhook to pass readiness check
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Pod
+        namespace: cert-manager
+        label_selectors:
+          - app.kubernetes.io/name=webhook
+          - app.kubernetes.io/instance=cert-manager
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: webhook_pods
+      until:
+        - webhook_pods.resources | length > 0
+        - webhook_pods.resources[0].status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0
+      retries: 30
+      delay: 10
+
+    - name: Additional delay to ensure webhook is fully initialized
+      pause:
+        seconds: 15
 
     - name: Create Let's Encrypt staging ClusterIssuer
       kubernetes.core.k8s:
@@ -134,6 +167,46 @@
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
+    - name: Create Let's Encrypt DNS-01 staging ClusterIssuer
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: cert-manager.io/v1
+          kind: ClusterIssuer
+          metadata:
+            name: letsencrypt-staging-dns01
+          spec:
+            acme:
+              server: https://acme-staging-v02.api.letsencrypt.org/directory
+              email: "{{ acme_email }}"
+              privateKeySecretRef:
+                name: letsencrypt-staging-dns01
+              solvers:
+                - "{{ acme_solver_config }}"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      when: acme_challenge_method == "dns01"
+
+    - name: Create Let's Encrypt DNS-01 production ClusterIssuer
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: cert-manager.io/v1
+          kind: ClusterIssuer
+          metadata:
+            name: letsencrypt-prod-dns01
+          spec:
+            acme:
+              server: "{{ acme_server }}"
+              email: "{{ acme_email }}"
+              privateKeySecretRef:
+                name: letsencrypt-prod-dns01
+              solvers:
+                - "{{ acme_solver_config }}"
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      when: acme_challenge_method == "dns01"
+
     - name: Wait for ClusterIssuers to be ready
       kubernetes.core.k8s_info:
         api_version: cert-manager.io/v1
@@ -152,6 +225,8 @@
       loop:
         - letsencrypt-staging
         - letsencrypt-prod
+        - "{{ 'letsencrypt-staging-dns01' if acme_challenge_method == 'dns01' else omit }}"
+        - "{{ 'letsencrypt-prod-dns01' if acme_challenge_method == 'dns01' else omit }}"
 
     - name: Verify cert-manager installation
       kubernetes.core.k8s_info:
@@ -163,9 +238,9 @@
 
     - name: Display cert-manager status
       debug:
-        msg: 
+        msg:
           - "cert-manager installed successfully with {{ cluster_issuers.resources | length }} ClusterIssuer(s)"
-          - "Ready ClusterIssuers: {{ cluster_issuers.resources | selectattr('status.conditions', 'defined') | selectattr('status.conditions', 'selectattr', 'type', 'equalto', 'Ready') | selectattr('status.conditions', 'selectattr', 'status', 'equalto', 'True') | list | length }}"
+          - "ClusterIssuers created: {{ cluster_issuers.resources | map(attribute='metadata.name') | list | join(', ') }}"
 
   rescue:
     - name: cert-manager installation failed

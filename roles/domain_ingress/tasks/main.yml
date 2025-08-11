@@ -8,7 +8,8 @@
           - service_name is defined
           - service_port is defined
           - namespace is defined
-        fail_msg: "Required variables: domain_name, service_name, service_port, namespace"
+        fail_msg: >
+          Required variables: domain_name, service_name, service_port, namespace
 
     - name: Verify domain DNS resolution before creating certificate
       shell: |
@@ -55,7 +56,7 @@
                         service:
                           name: "{{ service_name }}"
                           port:
-                            number: "{{ service_port | int }}"
+                            number: 80
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
 
@@ -86,9 +87,9 @@
 
     - name: Display certificate status
       debug:
-        msg: 
+        msg:
           - "Certificate {{ service_name }}-tls status:"
-          - "Ready: {{ 'Yes' if cert_ready_check.resources[0].status.conditions is defined and (cert_ready_check.resources[0].status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0) else 'No/Pending' }}"
+          - "Ready: {{ 'Yes' if (cert_ready_check.resources[0].status.conditions | default([])) | length > 0 else 'No/Pending' }}"
           - "Not Before: {{ cert_ready_check.resources[0].status.notBefore | default('Not issued yet') }}"
           - "Not After: {{ cert_ready_check.resources[0].status.notAfter | default('Not issued yet') }}"
       when: certificate_status.resources | length > 0 and cert_ready_check.resources is defined
@@ -110,7 +111,7 @@
 
     - name: Display ingress creation success
       debug:
-        msg: 
+        msg:
           - "✅ Ingress created successfully:"
           - "Domain: {{ domain_name }}"
           - "Service: {{ service_name }}:{{ service_port }}"

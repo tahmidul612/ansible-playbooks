@@ -93,7 +93,7 @@ docker_repo_files:
 
 kubernetes_repo_files:
   RedHat: /etc/yum.repos.d/kubernetes.repo
-  Debian: 
+  Debian:
     - /etc/apt/sources.list.d/kubernetes.list
     - /etc/apt/trusted.gpg.d/kubernetes-apt-keyring.gpg
 

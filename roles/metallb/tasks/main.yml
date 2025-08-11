@@ -34,14 +34,15 @@
 
     - name: Wait for worker nodes to be ready
       shell: |
-        kubectl get nodes --no-headers | grep -v control-plane | grep Ready | wc -l
+        kubectl get nodes --no-headers | grep \
+          -v control-plane | grep Ready | wc -l
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       register: ready_workers
       until: ready_workers.stdout | int >= 1
       retries: 60
       delay: 10
-      
+
     - name: Wait for MetalLB controller to be ready
       kubernetes.core.k8s_info:
         api_version: v1
@@ -52,7 +53,7 @@
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       register: controller_pods
-      until: 
+      until:
         - controller_pods.resources | length > 0
         - controller_pods.resources | selectattr('status.phase', 'defined') | selectattr('status.phase', 'equalto', 'Running') | list | length == controller_pods.resources | length
       retries: 30
@@ -68,7 +69,7 @@
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       register: speaker_pods
-      until: 
+      until:
         - speaker_pods.resources | length > 0
         - speaker_pods.resources | selectattr('status.phase', 'defined') | selectattr('status.phase', 'equalto', 'Running') | list | length == speaker_pods.resources | length
       retries: 30
@@ -141,7 +142,8 @@
 
     - name: Check if MetalLB resources already exist
       shell: |
-        kubectl get ipaddresspool default-pool -n metallb-system 2>/dev/null || echo "not found"
+        kubectl get ipaddresspool default-pool \
+          -n metallb-system 2>/dev/null || echo "not found"
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       register: existing_pool

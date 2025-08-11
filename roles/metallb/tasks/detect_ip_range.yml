@@ -31,7 +31,7 @@
     network_base = str(network.network_address)
     last_octet_start = int(network_base.split('.')[3])
     base_ip = '.'.join(network_base.split('.')[:-1])
-    
+
     # Calculate LoadBalancer IP range (last 10 IPs of the subnet)
     if network.num_addresses > 20:
         start_ip = network.num_addresses - {{ ip_range_offset | default(10) }} - 1
@@ -75,16 +75,16 @@
     content: |
       MetalLB Network Detection Results
       ===============================
-      
+
       Detection Date: {{ ansible_date_time.iso8601 }}
       Default Interface: {{ detected_interface }}
       Current IP/CIDR: {{ current_ip_cidr.stdout }}
-      
+
       Detected LoadBalancer IP Range: {{ calculated_ip_range.stdout | default('Manual configuration required') }}
-      
+
       Final IP Pool Configuration:
       {{ final_metallb_ip_pools | to_nice_yaml }}
-      
+
       Notes:
       - If auto-detection failed, update metallb_ip_pools in defaults/main.yml
       - Ensure the IP range doesn't conflict with DHCP assignments

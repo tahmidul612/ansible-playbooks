@@ -37,7 +37,8 @@
 
 - name: Check kubelet node status (master node)
   ansible.builtin.shell: |
-    kubectl get node {{ actual_hostname.stdout }} -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+    kubectl get node {{ actual_hostname.stdout }} \
+      -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
   become_user: "{{ ansible_user }}"
@@ -70,7 +71,8 @@
 
 - name: Check system pods (master node)
   ansible.builtin.shell: |
-    kubectl get pods -n kube-system --field-selector=status.phase!=Running --no-headers | wc -l
+    kubectl get pods -n kube-system --field-selector=status.phase!=Running \
+      --no-headers | wc -l
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
   become_user: "{{ ansible_user }}"
@@ -81,7 +83,8 @@
 
 - name: Check CNI pod status
   ansible.builtin.shell: |
-    kubectl get pods -n kube-system -l k8s-app=calico-node --field-selector=status.phase=Running --no-headers | wc -l
+    kubectl get pods -n kube-system -l k8s-app=calico-node \
+      --field-selector=status.phase=Running --no-headers | wc -l
   environment:
     KUBECONFIG: "{{ kubeconfig_path }}"
   become_user: "{{ ansible_user }}"

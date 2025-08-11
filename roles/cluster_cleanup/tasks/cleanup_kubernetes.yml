@@ -1,4 +1,106 @@
 ---
+- name: Remove all webhooks first to prevent resource deletion blocking
+  ansible.builtin.shell: |
+    # Check if kubectl is available
+    if ! command -v kubectl >/dev/null 2>&1; then
+      echo "kubectl not available, skipping webhook cleanup"
+      exit 0
+    fi
+    
+    # Check if cluster is accessible
+    if ! kubectl version --short >/dev/null 2>&1; then
+      echo "Cluster not accessible, skipping webhook cleanup"
+      exit 0
+    fi
+    
+    echo "Removing all admission webhooks to prevent blocking..."
+    
+    # Remove all validating webhooks
+    kubectl get validatingwebhookconfigurations --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null | \
+    while read webhook; do
+      if [ -n "$webhook" ] && [ "$webhook" != "NAME" ]; then
+        echo "Removing validating webhook: $webhook"
+        kubectl delete validatingwebhookconfiguration "$webhook" --force --grace-period=0 2>/dev/null || true
+      fi
+    done
+    
+    # Remove all mutating webhooks
+    kubectl get mutatingwebhookconfigurations --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null | \
+    while read webhook; do
+      if [ -n "$webhook" ] && [ "$webhook" != "NAME" ]; then
+        echo "Removing mutating webhook: $webhook"
+        kubectl delete mutatingwebhookconfiguration "$webhook" --force --grace-period=0 2>/dev/null || true
+      fi
+    done
+    
+    echo "Webhook cleanup completed"
+  failed_when: false
+
+- name: Remove cert-manager CRDs finalizers (prevent stuck cleanup)
+  block:
+    - name: Check if kubectl is available and cluster is accessible
+      ansible.builtin.shell: kubectl version --client --short
+      register: kubectl_check
+      failed_when: false
+      changed_when: false
+
+    - name: Remove finalizers from cert-manager CRDs
+      ansible.builtin.shell: |
+        # Get all cert-manager CRDs that might have finalizers
+        CERT_MANAGER_CRDS=$(kubectl get crd 2>/dev/null | grep \
+          -E "(cert-manager\.io|acme\.cert-manager\.io)" | awk '{print $1}' || true)
+
+        if [ -n "$CERT_MANAGER_CRDS" ]; then
+          echo "Found cert-manager CRDs with potential finalizers:"
+          echo "$CERT_MANAGER_CRDS"
+
+          # Remove finalizers from each CRD
+          for crd in $CERT_MANAGER_CRDS; do
+            echo "Removing finalizers from CRD: $crd"
+            kubectl patch crd "$crd" -p '{"metadata":{"finalizers":[]}}' \
+              --type=merge 2>/dev/null || true
+
+            # Force delete any remaining resources of this CRD type
+            kubectl get "$crd" --all-namespaces \
+              --no-headers 2>/dev/null | awk '{print $1 " " $2}' | while read namespace name; do
+              if [ -n "$namespace" ] && [ -n "$name" ]; then
+                echo "Force deleting $crd resource: $namespace/$name"
+                kubectl patch "$crd" "$name" \
+                  -n "$namespace" -p '{"metadata":{"finalizers":[]}}' --type=merge 2>/dev/null || true
+                kubectl delete "$crd" "$name" \
+                  -n "$namespace" --force --grace-period=0 2>/dev/null || true
+              fi
+            done
+
+            # Force delete the CRD itself
+            kubectl delete crd "$crd" --force \
+              --grace-period=0 2>/dev/null || true
+          done
+        else
+          echo "No cert-manager CRDs found"
+        fi
+      when: kubectl_check.rc == 0
+      failed_when: false
+      changed_when: false
+
+    - name: Remove cert-manager namespace with finalizers
+      ansible.builtin.shell: |
+        if kubectl get namespace cert-manager 2>/dev/null; then
+          echo "Removing finalizers from cert-manager namespace"
+          kubectl patch namespace cert-manager \
+            -p '{"metadata":{"finalizers":[]}}' --type=merge 2>/dev/null || true
+          kubectl delete namespace cert-manager \
+            --force --grace-period=0 2>/dev/null || true
+        fi
+      when: kubectl_check.rc == 0
+      failed_when: false
+      changed_when: false
+
+  rescue:
+    - name: CRD cleanup failed (continuing with cluster reset)
+      ansible.builtin.debug:
+        msg: "cert-manager CRD cleanup failed, but continuing with cluster reset"
+
 - name: Reset Kubernetes cluster (if initialized)
   ansible.builtin.shell: |
     kubeadm reset --force --cri-socket=unix:///var/run/cri-dockerd.sock || true
@@ -86,20 +188,104 @@
 
 - name: Clean iptables rules (Kubernetes networking)
   ansible.builtin.shell: |
+    # Clean Kubernetes-specific rules
+    iptables-save | grep -v -E 'KUBE|CALICO|FELIX' | iptables-restore || true
+    ip6tables-save | grep -v -E 'KUBE|CALICO|FELIX' | ip6tables-restore || true
+
+    # Clean Docker rules
+    iptables-save | grep -v DOCKER | iptables-restore || true
+    ip6tables-save | grep -v DOCKER | ip6tables-restore || true
+
+    # Flush all remaining custom chains
     iptables -F && iptables -t nat -F && iptables -t mangle -F && iptables -X || true
     ip6tables -F && ip6tables -t nat -F && ip6tables -t mangle -F && ip6tables -X || true
   failed_when: false
 
-- name: Remove virtual interfaces created by Kubernetes
+- name: Remove virtual interfaces and reset networking
   ansible.builtin.shell: |
-    for iface in $(ip link show | grep -E 'cni|flannel|weave|calico' | awk -F: '{print $2}' | sed 's/ //g'); do
-      ip link delete $iface || true
-    done
+    # Remove Kubernetes/Docker created interfaces with timeout protection
+    echo "Starting network interface cleanup..."
+    
+    # Remove specific problematic interfaces first
+    echo "Removing Docker bridge if exists..."
+    ip link delete docker0 2>/dev/null || true
+    
+    echo "Removing CNI bridge if exists..."
+    ip link delete cni0 2>/dev/null || true
+    
+    echo "Removing tunl interface if exists..."
+    ip link delete tunl0 2>/dev/null || true
+    
+    # Use a more efficient approach for veth interfaces
+    echo "Removing container interfaces (limited to prevent hanging)..."
+    timeout 30s bash -c '
+      ip link show | grep -E "@(cali|veth)" | head -10 | awk -F: "{print \$2}" | sed "s/@.*//g" | sed "s/ //g" | while read iface; do
+        if [ -n "\$iface" ]; then
+          echo "Removing interface: \$iface"
+          ip link delete \$iface 2>/dev/null || true
+        fi
+      done
+    ' || echo "Interface cleanup timed out, continuing..."
+
+    # Reset routing tables safely
+    echo "Resetting routing tables..."
+    DEFAULT_GW=$(ip route | grep "^default" | awk "{print \$3}" | head -1)
+    ip route flush table main 2>/dev/null || true
+    if [ -n "$DEFAULT_GW" ]; then
+      ip route add default via $DEFAULT_GW 2>/dev/null || true
+    fi
+
+    # Reset systemd-resolved configuration using echo instead of heredoc
+    echo "Resetting DNS configuration..."
+    if systemctl is-active --quiet systemd-resolved; then
+      systemctl stop systemd-resolved || true
+      # Clean any custom resolved configs
+      rm -f /etc/systemd/resolved.conf.d/* 2>/dev/null || true
+      # Set to use Cloudflare DNS by default
+      echo "[Resolve]" > /etc/systemd/resolved.conf
+      echo "DNS=1.1.1.1 1.0.0.1" >> /etc/systemd/resolved.conf
+      echo "FallbackDNS=100.100.100.100" >> /etc/systemd/resolved.conf
+      echo "DNSSEC=no" >> /etc/systemd/resolved.conf
+      echo "DNSOverTLS=no" >> /etc/systemd/resolved.conf
+      echo "Cache=yes" >> /etc/systemd/resolved.conf
+      echo "DNSStubListener=yes" >> /etc/systemd/resolved.conf
+      systemctl start systemd-resolved || true
+      systemctl enable systemd-resolved || true
+    fi
+
+    # Ensure /etc/resolv.conf points to systemd-resolved
+    ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf 2>/dev/null || true
+    
+    echo "Network cleanup completed"
   failed_when: false
 
 - name: Reload systemd daemon
   ansible.builtin.systemd:
     daemon_reload: true
+
+- name: Force cleanup any stuck Kubernetes namespaces
+  ansible.builtin.shell: |
+    # Find and force cleanup stuck namespaces
+    STUCK_NAMESPACES=$(kubectl get namespaces --no-headers 2>/dev/null | grep Terminating | awk '{print $1}' || true)
+    
+    if [ -n "$STUCK_NAMESPACES" ]; then
+      echo "Found stuck namespaces during Kubernetes cleanup: $STUCK_NAMESPACES"
+      for ns in $STUCK_NAMESPACES; do
+        echo "Force cleaning stuck namespace: $ns"
+        
+        # Remove finalizers from all resources
+        kubectl api-resources --verbs=list --namespaced -o name 2>/dev/null | \
+          xargs -I {} sh -c "kubectl get {} -n '$ns' -o name 2>/dev/null | \
+          xargs -I {} kubectl patch {} -p '{\"metadata\":{\"finalizers\":[]}}' --type=merge 2>/dev/null || true"
+        
+        # Remove namespace finalizers and force delete
+        kubectl patch namespace "$ns" -p '{"metadata":{"finalizers":[]}}' --type=merge 2>/dev/null || true
+        kubectl delete namespace "$ns" --force --grace-period=0 2>/dev/null || true
+        
+        echo "Stuck namespace $ns cleanup completed"
+      done
+    fi
+  failed_when: false
 
 - name: Update cleanup results - Kubernetes
   ansible.builtin.set_fact:

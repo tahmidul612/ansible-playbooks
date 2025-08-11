@@ -26,14 +26,14 @@
       systemd:
         name: docker
         state: started
-        enabled: yes
+        enabled: true
       become: true
 
     - name: Add user to docker group
       user:
         name: "{{ ansible_user }}"
         groups: docker
-        append: yes
+        append: true
       become: true
 
     - name: Download and install cri-dockerd
@@ -54,7 +54,7 @@
           systemd:
             name: cri-docker
             state: started
-            enabled: yes
+            enabled: true
           become: true
 
     - name: Create directory for Kubernetes GPG key
@@ -77,7 +77,7 @@
         repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.asc] https://pkgs.k8s.io/core:/stable:/v{{ k8s_major_minor_version }}/deb/ /"
         state: present
         filename: kubernetes
-        update_cache: yes
+        update_cache: true
       become: true
 
     - name: Unhold Kubernetes packages if they exist
@@ -98,10 +98,10 @@
           - "kubeadm={{ k8s_major_minor_version }}*"
           - "kubectl={{ k8s_major_minor_version }}*"
         state: present
-        allow_downgrade: yes
-        allow_change_held_packages: yes
-        force: yes
-        update_cache: yes
+        allow_downgrade: true
+        allow_change_held_packages: true
+        force: true
+        update_cache: true
       become: true
       register: k8s_install_result
 
@@ -114,7 +114,7 @@
       stat:
         path: /usr/bin/kubelet
       register: kubelet_binary
-      
+
     - name: Fail if kubelet binary not found
       fail:
         msg: "Kubelet binary not found at /usr/bin/kubelet after package installation"
@@ -194,15 +194,15 @@
 
     - name: Reload systemd daemon after kubelet configuration
       systemd:
-        daemon_reload: yes
+        daemon_reload: true
       become: true
 
     - name: Start and enable kubelet
       systemd:
         name: kubelet
         state: started
-        enabled: yes
-        daemon_reload: yes
+        enabled: true
+        daemon_reload: true
       become: true
 
   rescue:

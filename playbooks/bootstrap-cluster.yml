@@ -3,7 +3,7 @@
   hosts: k8s_cluster
   become: true
   gather_facts: true
-  
+
   pre_tasks:
     - name: Validate inventory configuration
       assert:
@@ -12,7 +12,8 @@
           - groups['k8s_workers'] | length >= 1
           - k8s_version is defined
           - container_runtime == 'docker'
-        fail_msg: "Invalid inventory configuration. Check hosts.yml and group_vars."
+        fail_msg: >
+          Invalid inventory configuration. Check hosts.yml and group_vars.
 
   tasks:
     - name: Setup Tailscale for inter-node connectivity
@@ -36,7 +37,7 @@
   hosts: k8s_master
   become: true
   gather_facts: true
-  
+
   tasks:
     - name: Initialize Kubernetes cluster
       include_role:
@@ -46,7 +47,7 @@
   hosts: k8s_workers
   become: true
   gather_facts: true
-  
+
   tasks:
     - name: Join workers to cluster
       include_role:
@@ -56,7 +57,7 @@
   hosts: k8s_master
   become: true
   gather_facts: true
-  
+
   tasks:
     - name: Configure CoreDNS for proper external DNS resolution
       include_role:
@@ -81,11 +82,12 @@
 - name: Post-deployment validation
   hosts: k8s_master[0]
   gather_facts: false
-  
+
   tasks:
     - name: Wait for all nodes to be ready
       shell: |
-        kubectl get nodes --no-headers | grep -v Ready || echo "Some nodes not ready"
+        kubectl get nodes --no-headers | grep \
+          -v Ready || echo "Some nodes not ready"
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       register: nodes_status

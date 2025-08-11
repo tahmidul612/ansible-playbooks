@@ -1,0 +1,22 @@
+---
+# This patch configures Calico to use Tailscale interface for IP detection
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: calico-node
+  namespace: kube-system
+spec:
+  template:
+    spec:
+      containers:
+      - name: calico-node
+        env:
+        # Configure IP autodetection to use Tailscale interface
+        - name: IP_AUTODETECTION_METHOD
+          value: "interface=tailscale0"
+        # Also set IPv6 autodetection if needed
+        - name: IP6_AUTODETECTION_METHOD
+          value: "interface=tailscale0"
+        # Ensure proper MTU for Tailscale
+        - name: FELIX_MTU
+          value: "1420"

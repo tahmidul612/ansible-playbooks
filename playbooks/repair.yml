@@ -3,12 +3,12 @@
   hosts: all
   become: true
   serial: 1
-  
+
   vars:
     repair_docker: "{{ force_repair_docker | default(false) }}"
     repair_tailscale: "{{ force_repair_tailscale | default(false) }}"
     repair_kubernetes: "{{ force_repair_kubernetes | default(false) }}"
-  
+
   tasks:
     - name: Run health checks
       block:
@@ -19,13 +19,13 @@
             check_docker: "{{ not repair_docker }}"
             check_tailscale: "{{ not repair_tailscale }}"
             check_kubernetes: "{{ not repair_kubernetes }}"
-    
+
     - name: Determine what needs repair
       ansible.builtin.set_fact:
         needs_docker_repair: "{{ repair_docker or not (health_results.docker.healthy | default(true)) }}"
         needs_tailscale_repair: "{{ repair_tailscale or not (health_results.tailscale.healthy | default(true)) }}"
         needs_kubernetes_repair: "{{ repair_kubernetes or not (health_results.kubernetes.healthy | default(true)) }}"
-    
+
     - name: Display repair plan
       ansible.builtin.debug:
         msg:
@@ -79,7 +79,7 @@
         host: "{{ hostvars[groups['k8s_master'][0]]['internal_ip'] }}"
         timeout: 300
       when: hostvars[inventory_hostname]['needs_kubernetes_repair'] | default(false)
-    
+
     - name: Repair Kubernetes
       ansible.builtin.include_role:
         name: kubernetes

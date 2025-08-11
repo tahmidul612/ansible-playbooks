@@ -14,7 +14,7 @@
     - name: Display Tailscale cleanup message
       ansible.builtin.debug:
         msg: "Tailscale is unhealthy. Performing complete cleanup and reinstallation."
-    
+
     - name: Run Tailscale cleanup
       ansible.builtin.include_role:
         name: cluster_cleanup
@@ -25,7 +25,7 @@
         cleanup_helm: false
         cleanup_dashboard: false
         cleanup_ingress_system: false
-  when: 
+  when:
     - not (health_results.tailscale.healthy | default(false))
     - health_results.tailscale.details is defined
     - health_results.tailscale.details.installed | default(false)
@@ -95,7 +95,7 @@
 
 - name: Debug - Check auth key status
   ansible.builtin.debug:
-    msg: 
+    msg:
       - "Tailscale authenticated: {{ tailscale_authenticated | default(false) }}"
       - "Auth key defined: {{ tailscale_authkey is defined }}"
       - "Auth key length: {{ tailscale_authkey | length if tailscale_authkey is defined else 'N/A' }}"
@@ -105,7 +105,7 @@
 - name: Verify Tailscale auth key is set
   ansible.builtin.fail:
     msg: "Tailscale auth key is not set. Please set TAILSCALE_AUTHKEY environment variable."
-  when: 
+  when:
     - not (tailscale_authenticated | default(false))
     - tailscale_authkey is not defined or tailscale_authkey | length == 0
 
@@ -113,7 +113,7 @@
   ansible.builtin.shell: |
     timeout 20 tailscale up --auth-key={{ tailscale_authkey }} --accept-routes --advertise-tags=tag:k8s-master 2>&1 || echo "Command timed out or failed"
   become: true
-  when: 
+  when:
     - not (tailscale_authenticated | default(false))
     - k8s_master | default(false)
   register: tailscale_up_result
@@ -123,7 +123,7 @@
   ansible.builtin.shell: |
     timeout 20 tailscale up --auth-key={{ tailscale_authkey }} --accept-routes 2>&1 || echo "Command timed out or failed"
   become: true
-  when: 
+  when:
     - not (tailscale_authenticated | default(false))
     - not (k8s_master | default(false))
   register: tailscale_up_result
@@ -132,7 +132,7 @@
 - name: Check Tailscale connection result
   ansible.builtin.fail:
     msg: "Failed to connect to Tailscale. Output: {{ tailscale_up_result.stdout }}. Please check if the auth key is valid and not expired."
-  when: 
+  when:
     - not (tailscale_authenticated | default(false))
     - tailscale_up_result.rc != 0 or 'Command timed out' in tailscale_up_result.stdout
 

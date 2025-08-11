@@ -10,7 +10,8 @@
 
 - name: Check ingress controller pods
   ansible.builtin.shell: |
-    kubectl get pods -n ingress-nginx -l app.kubernetes.io/component=controller --field-selector=status.phase=Running --no-headers | wc -l
+    kubectl get pods -n ingress-nginx -l app.kubernetes.io/component=controller \
+      --field-selector=status.phase=Running --no-headers | wc -l
   environment:
     KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
   register: ingress_controller_running
@@ -20,7 +21,8 @@
 
 - name: Check ingress controller service
   ansible.builtin.shell: |
-    kubectl get svc ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.type}'
+    kubectl get svc ingress-nginx-controller \
+      -n ingress-nginx -o jsonpath='{.spec.type}'
   environment:
     KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
   register: ingress_service_type
@@ -39,7 +41,8 @@
 
 - name: Check cert-manager pods
   ansible.builtin.shell: |
-    kubectl get pods -n cert-manager --field-selector=status.phase=Running --no-headers | wc -l
+    kubectl get pods -n cert-manager --field-selector=status.phase=Running \
+      --no-headers | wc -l
   environment:
     KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
   register: cert_manager_running_pods
@@ -84,8 +87,8 @@
       ingress_health_result.ingress_namespace_exists and
       ingress_health_result.ingress_controller_running and
       ingress_health_result.ingress_service_accessible and
-      (not (enable_cert_manager | default(true)) or 
-       (ingress_health_result.cert_manager_namespace_exists and 
+      (not (enable_cert_manager | default(true)) or
+       (ingress_health_result.cert_manager_namespace_exists and
         ingress_health_result.cert_manager_running))}}"
 
 - name: Update health results - Ingress System

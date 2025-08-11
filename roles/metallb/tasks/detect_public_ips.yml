@@ -12,7 +12,7 @@
 - name: Set current host public IP fact
   ansible.builtin.set_fact:
     current_public_ip: "{{ current_host_public_ip.stdout | trim }}"
-  when: 
+  when:
     - use_public_ips | default(false)
     - current_host_public_ip.rc == 0
     - current_host_public_ip.stdout is defined
@@ -28,7 +28,7 @@
       changed_when: false
       delegate_to: "{{ item }}"
       loop: "{{ groups['all'] }}"
-      
+
     - name: Extract successful public IP results
       ansible.builtin.set_fact:
         all_public_ips: |
@@ -42,8 +42,8 @@
           {% endif %}
           {% endfor %}
           {{ public_ips | unique | list }}
-          
-  when: 
+
+  when:
     - use_public_ips | default(false)
     - gather_from_all_nodes | default(false)
 
@@ -80,7 +80,7 @@
       - "Current Host Public IP: {{ current_public_ip | default('Not detected') }}"
       - "{% if gather_from_all_nodes | default(false) %}All Node Public IPs: {{ all_public_ips | default([]) | join(', ') }}{% endif %}"
       - "Final IP Pool: {{ detected_public_ip_pools | default('Not configured') }}"
-  when: 
+  when:
     - use_public_ips | default(false)
     - debug_metallb | default(false)
 
@@ -107,15 +107,15 @@
     content: |
       MetalLB Public IP Detection Results
       ==================================
-      
+
       Detection Date: {{ ansible_date_time.iso8601 }}
       Detection Service: {{ public_ip_detection_service }}
-      
+
       Configuration:
       - Use Public IPs: {{ use_public_ips | default(false) }}
       - Gather from All Nodes: {{ gather_from_all_nodes | default(false) }}
       - External IP Annotations: {{ external_ip_annotation | default(true) }}
-      
+
       Detected Public IPs:
       {% if current_public_ip is defined %}
       - Current Host: {{ current_public_ip }}
@@ -125,16 +125,16 @@
       - Node {{ loop.index }}: {{ ip }}
       {% endfor %}
       {% endif %}
-      
+
       Final IP Pool Configuration:
       {{ detected_public_ip_pools | default('Not configured') | to_nice_yaml }}
-      
+
       Usage Notes:
       - Public IPs are configured as /32 (single host) addresses
       - Each public IP can be assigned to one LoadBalancer service
       - Ensure cloud provider allows traffic on ports 80/443
       - Configure DNS A records to point to assigned public IPs
-      
+
       Troubleshooting:
       - Verify nodes have internet connectivity
       - Check cloud provider security groups/firewalls
@@ -143,6 +143,6 @@
     owner: "{{ ansible_user }}"
     group: "{{ ansible_user }}"
     mode: '0600'
-  when: 
+  when:
     - use_public_ips | default(false)
     - save_metallb_config | default(true)

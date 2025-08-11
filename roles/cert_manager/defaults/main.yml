@@ -1,28 +1,67 @@
 ---
-# cert-manager default configuration
-cert_manager_version: "v1.13.0"
-cert_manager_namespace: "cert-manager"
+# cert-manager role defaults
 
-# ACME configuration
-acme_email: "admin@tahmidul612.com"
+# Default ACME challenge method
+acme_challenge_method: "dns01"  # Options: http01, dns01
+
+# Default HTTP-01 solver configuration
+acme_default_http01_solver:
+  http01:
+    ingress:
+      class: nginx
+      podTemplate:
+        spec:
+          nodeSelector:
+            "kubernetes.io/os": linux
+
+# Default DNS-01 solver configuration for Cloudflare
+acme_default_dns01_solver:
+  dns01:
+    cloudflare:
+      apiTokenSecretRef:
+        name: cloudflare-api-token-secret
+        key: api-token
+  selector:
+    dnsZones:
+      - "{{ dns_zone | default('tahmidul612.com') }}"
+
+# DNS provider specific configurations
+acme_dns_providers:
+  cloudflare:
+    dns01:
+      cloudflare:
+        apiTokenSecretRef:
+          name: cloudflare-api-token-secret
+          key: api-token
+  # route53:
+  #   dns01:
+  #     route53:
+  #       region: "{{ aws_region | default('us-east-1') }}"
+  #       accessKeyID: "{{ aws_access_key_id }}"
+  #       secretAccessKeySecretRef:
+  #         name: route53-credentials
+  #         key: secret-access-key
+  # google:
+  #   dns01:
+  #     cloudDNS:
+  #       project: "{{ gcp_project_id }}"
+  #       serviceAccountSecretRef:
+  #         name: clouddns-dns01-solver-svc-acct
+  #         key: key.json
+  # digitalocean:
+  #   dns01:
+  #     digitalocean:
+  #       tokenSecretRef:
+  #         name: digitalocean-dns
+  #         key: access-token
+
+# ACME solver configuration (can be overridden)
+acme_solver_config: "{{ acme_dns_providers[dns_provider] if acme_challenge_method == 'dns01' and dns_provider is defined else acme_default_http01_solver }}"
+
+# Default settings
+helm_version: "{{ helm_version | default('3.15.3') }}"
+acme_email: "{{ acme_email | default('admin@tahmidul612.com') }}"
 acme_server: "https://acme-v02.api.letsencrypt.org/directory"
-acme_staging_server: "https://acme-staging-v02.api.letsencrypt.org/directory"
-
-# ClusterIssuer names
-default_cluster_issuer: "letsencrypt-prod"
-staging_cluster_issuer: "letsencrypt-staging"
-
-# Helm configuration
-helm_version: "3.12.3"
-
-# Resource limits
-cert_manager_resources:
-  requests:
-    cpu: 10m
-    memory: 32Mi
-  limits:
-    cpu: 100m
-    memory: 128Mi
-
-# Webhook configuration
-webhook_timeout_seconds: 30
+default_cluster_issuer: "letsencrypt-prod-dns01"
+dns_zone: "tahmidul612.com"
+dns_provider: "cloudflare"

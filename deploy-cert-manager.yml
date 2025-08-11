@@ -1,0 +1,11 @@
+---
+- name: Deploy cert-manager with fixes
+  hosts: k8s_master
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Deploy cert-manager
+      include_role:
+        name: cert_manager
+      when: cert_manager_enabled | default(true)

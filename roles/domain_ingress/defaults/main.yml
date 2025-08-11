@@ -1,7 +1,7 @@
 ---
 # Domain ingress default configuration
-default_cluster_issuer: "letsencrypt-prod"
-staging_cluster_issuer: "letsencrypt-staging"
+default_cluster_issuer: "letsencrypt-prod-dns01"
+staging_cluster_issuer: "letsencrypt-staging-dns01"
 
 # Ingress configuration defaults
 ingress_path: "/"

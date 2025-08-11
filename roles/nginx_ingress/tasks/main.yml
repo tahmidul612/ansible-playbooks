@@ -6,7 +6,7 @@
         ingress_target_node: "{{ item }}"
         ingress_node_public_ip: "{{ hostvars[item]['public_ip'] }}"
         k8s_node_name: "{{ item | lower | replace('chain', 'chain-vm-') }}"
-      when: 
+      when:
         - hostvars[item]['hosted_domains'] is defined
         - applications['doc-director']['domain'] in hostvars[item]['hosted_domains']
       loop: "{{ groups['k8s_cluster'] }}"
@@ -43,7 +43,7 @@
         name: ingress-nginx
         chart_ref: ingress-nginx/ingress-nginx
         release_namespace: ingress-nginx
-        create_namespace: yes
+        create_namespace: true
         values:
           controller:
             hostNetwork: true
@@ -86,7 +86,7 @@
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       register: nginx_pods
-      until: 
+      until:
         - nginx_pods.resources | length > 0
         - nginx_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length == nginx_pods.resources | length
       retries: 30

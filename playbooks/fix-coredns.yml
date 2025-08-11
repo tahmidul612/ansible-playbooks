@@ -2,18 +2,18 @@
 - name: Fix CoreDNS DNS resolution for existing clusters
   hosts: k8s_master[0]
   gather_facts: true
-  
+
   vars:
     # Override default DNS servers if needed
     dns_servers:
-      - "168.63.129.16"  # Azure DNS
-      - "8.8.8.8"        # Google DNS primary  
+      # - "168.63.129.16"  # Azure DNS
+      - "8.8.8.8"        # Google DNS primary
       - "8.8.4.4"        # Google DNS secondary
 
   tasks:
     - name: Display current cluster DNS status
       debug:
-        msg: 
+        msg:
           - "Fixing CoreDNS configuration for existing cluster"
           - "This will configure DNS servers: {{ dns_servers | join(', ') }}"
           - "Current cluster: {{ k8s_cluster_name | default('unknown') }}"

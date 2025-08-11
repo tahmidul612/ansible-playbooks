@@ -2,12 +2,12 @@
 - name: Health Check for Kubernetes Cluster Components
   hosts: all
   become: true
-  
+
   tasks:
     - name: Display host information
       ansible.builtin.debug:
         msg: "Checking health on {{ inventory_hostname }}"
-    
+
     - name: Run consolidated cluster health check
       ansible.builtin.include_role:
         name: cluster_health
@@ -18,16 +18,16 @@
 - name: Cluster-wide health summary
   hosts: localhost
   gather_facts: false
-  
+
   tasks:
     - name: Collect all health reports
       ansible.builtin.set_fact:
         cluster_health_summary: "{{ groups['all'] | map('extract', hostvars, 'final_health_report') | list }}"
-    
+
     - name: Check overall cluster health
       ansible.builtin.set_fact:
         cluster_healthy: "{{ cluster_health_summary | selectattr('overall_healthy', 'equalto', true) | list | length == groups['all'] | length }}"
-    
+
     - name: Display cluster health status
       ansible.builtin.debug:
         msg:

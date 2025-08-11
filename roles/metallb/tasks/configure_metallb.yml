@@ -110,7 +110,7 @@
     content: |
       # MetalLB Configuration
       # Generated on: {{ ansible_date_time.iso8601 }}
-      
+
       # IPAddressPools
       {% for pool in final_metallb_ip_pools %}
       ---
@@ -128,7 +128,7 @@
         autoAssign: {{ pool.auto_assign | lower }}
       {% endif %}
       {% endfor %}
-      
+
       # L2Advertisements
       {% for l2ad in metallb_l2_advertisements %}
       ---

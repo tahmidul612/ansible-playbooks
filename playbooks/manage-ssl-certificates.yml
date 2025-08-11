@@ -9,7 +9,7 @@
       - issue_certificates
       - renew_certificates
       - cleanup_failed
-  
+
   tasks:
     - name: Check cert-manager status
       kubernetes.core.k8s_info:
@@ -27,7 +27,8 @@
         that:
           - cert_manager_pods.resources | length > 0
           - cert_manager_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length == cert_manager_pods.resources | length
-        fail_msg: "cert-manager is not running properly. Please check the deployment."
+        fail_msg: >
+          cert-manager is not running properly. Please check the deployment.
 
     - name: Check ClusterIssuer status
       kubernetes.core.k8s_info:
@@ -87,7 +88,7 @@
         msg: |
           Failed Certificates ({{ failed_certificates | length }}):
           {% for cert in failed_certificates %}
-          - {{ cert.metadata.name }} ({{ cert.metadata.namespace }}): 
+          - {{ cert.metadata.name }} ({{ cert.metadata.namespace }}):
             Issue: {{ cert.status.conditions | selectattr('type', 'equalto', 'Ready') | map(attribute='message') | join(', ') | default('Unknown issue') }}
           {% endfor %}
       when: failed_certificates | length > 0
@@ -146,7 +147,7 @@
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       loop: "{{ all_certificates.resources }}"
-      when: 
+      when:
         - force_renewal is defined and force_renewal | bool
         - item.status.notAfter is defined
         - (item.status.notAfter | to_datetime('%Y-%m-%dT%H:%M:%SZ')).timestamp() < (ansible_date_time.epoch | int + 7 * 24 * 3600)  # Renew if expires within 7 days
@@ -163,7 +164,7 @@
           environment:
             KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
           loop: "{{ certificate_orders.resources }}"
-          when: 
+          when:
             - cleanup_failed is defined and cleanup_failed | bool
             - item.status.state is defined
             - item.status.state in ['invalid', 'errored']
@@ -178,7 +179,7 @@
           environment:
             KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
           loop: "{{ certificate_orders.resources }}"
-          when: 
+          when:
             - cleanup_failed is defined and cleanup_failed | bool
             - item.status.state is defined
             - item.status.state in ['invalid', 'errored']
@@ -193,7 +194,7 @@
           environment:
             KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
           loop: "{{ active_challenges.resources }}"
-          when: 
+          when:
             - cleanup_failed is defined and cleanup_failed | bool
             - item.status.state is defined
             - item.status.state in ['invalid', 'errored']
@@ -222,7 +223,7 @@
           {% for result in dns_verification.results %}
           {{ result.stdout }}
           {% endfor %}
-      when: 
+      when:
         - verify_dns is defined and verify_dns | bool
         - dns_verification.results is defined
 
@@ -255,6 +256,9 @@
 
           💡 Usage:
           - Check status: ansible-playbook manage-ssl-certificates.yml
-          - Force renewal: ansible-playbook manage-ssl-certificates.yml -e force_renewal=true
-          - Clean up failed: ansible-playbook manage-ssl-certificates.yml -e cleanup_failed=true
-          - Verify DNS: ansible-playbook manage-ssl-certificates.yml -e verify_dns=true
+          - Force renewal: ansible-playbook manage-ssl-certificates.yml \
+            -e force_renewal=true
+          - Clean up failed: ansible-playbook manage-ssl-certificates.yml \
+            -e cleanup_failed=true
+          - Verify DNS: ansible-playbook manage-ssl-certificates.yml \
+            -e verify_dns=true

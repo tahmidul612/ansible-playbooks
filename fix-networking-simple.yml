@@ -1,0 +1,173 @@
+---
+- name: Simple Networking Fix - Focus on DNS Only
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    apply_dns_fix: false
+
+  pre_tasks:
+    - name: Confirm DNS fix operation
+      assert:
+        that:
+          - apply_dns_fix | bool
+        fail_msg: >
+          DNS fix requires confirmation. Run with -e apply_dns_fix=true
+        success_msg: "DNS fix confirmed. Proceeding with DNS reconfiguration..."
+
+  tasks:
+    - name: Fix system DNS configuration
+      block:
+        - name: Reset systemd-resolved configuration
+          shell: |
+            systemctl stop systemd-resolved
+            echo "[Resolve]" > /etc/systemd/resolved.conf
+            echo "DNS=1.1.1.1 1.0.0.1" >> /etc/systemd/resolved.conf
+            echo "FallbackDNS=100.100.100.100" >> /etc/systemd/resolved.conf
+            echo "DNSSEC=no" >> /etc/systemd/resolved.conf
+            echo "DNSOverTLS=no" >> /etc/systemd/resolved.conf
+            echo "Cache=yes" >> /etc/systemd/resolved.conf
+            echo "DNSStubListener=yes" >> /etc/systemd/resolved.conf
+            systemctl start systemd-resolved
+            systemctl enable systemd-resolved
+            ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+          failed_when: false
+
+        - name: Restart systemd-resolved
+          systemd:
+            name: systemd-resolved
+            state: restarted
+            enabled: true
+
+        - name: Test host DNS resolution
+          shell: nslookup google.com
+          register: host_dns_test
+          failed_when: false
+
+        - name: Display host DNS test results
+          debug:
+            msg: "Host DNS test: {{ 'PASSED' if host_dns_test.rc == 0 else 'FAILED' }}"
+
+    - name: Fix Kubernetes DNS only (master node)
+      block:
+        - name: Update CoreDNS ConfigMap with simple configuration
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: v1
+              kind: ConfigMap
+              metadata:
+                name: coredns
+                namespace: kube-system
+              data:
+                Corefile: |
+                  .:53 {
+                      errors
+                      health {
+                         lameduck 5s
+                      }
+                      ready
+                      kubernetes cluster.local in-addr.arpa ip6.arpa {
+                         pods insecure
+                         fallthrough in-addr.arpa ip6.arpa
+                         ttl 30
+                      }
+                      prometheus :9153
+                      forward . 1.1.1.1 1.0.0.1 100.100.100.100 {
+                         max_concurrent 1000
+                         prefer_udp
+                         policy sequential
+                         health_check 5s
+                      }
+                      cache 30
+                      loop
+                      reload
+                      loadbalance
+                  }
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: coredns_update
+
+        - name: Restart CoreDNS deployment
+          shell: kubectl rollout restart deployment coredns -n kube-system
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: coredns_update.changed
+
+        - name: Wait for CoreDNS to be ready
+          shell: kubectl rollout status deployment coredns -n kube-system --timeout=120s
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: coredns_update.changed
+
+        - name: Test DNS from within cluster
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: dns-test-simple
+                namespace: default
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: dns-test
+                    image: busybox:latest
+                    command: ['sh', '-c']
+                    args:
+                      - 'nslookup google.com && nslookup clerk.accounts.dev && echo "DNS_SUCCESS"'
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+        - name: Wait for DNS test completion
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Pod
+            name: dns-test-simple
+            namespace: default
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: dns_test_pod
+          until:
+            - dns_test_pod.resources | length > 0
+            - dns_test_pod.resources[0].status.phase in ['Succeeded', 'Failed']
+          retries: 30
+          delay: 2
+
+        - name: Get DNS test logs
+          shell: kubectl logs dns-test-simple
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: dns_logs
+          failed_when: false
+
+        - name: Clean up DNS test
+          kubernetes.core.k8s:
+            state: absent
+            api_version: v1
+            kind: Pod
+            name: dns-test-simple
+            namespace: default
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          failed_when: false
+
+        - name: Display results
+          debug:
+            msg:
+              - "DNS Fix Results:"
+              - "System DNS: {{ 'WORKING' if host_dns_test.rc == 0 else 'NEEDS CHECK' }}"
+              - "Cluster DNS: {{ 'WORKING' if 'DNS_SUCCESS' in (dns_logs.stdout | default('')) else 'NEEDS CHECK' }}"
+              - "Test output:"
+              - "{{ dns_logs.stdout | default('No output') }}"
+
+      when: k8s_master | default(false)
+
+  post_tasks:
+    - name: Summary
+      debug:
+        msg:
+          - "Simple DNS fix completed on {{ inventory_hostname }}"
+          - "If DNS is working, the Clerk authentication issue should be resolved"
+          - "Check your application now: https://doc-director.aibuddy.tahmidul612.com"

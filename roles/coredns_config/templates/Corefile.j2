@@ -1,19 +1,25 @@
 .:53 {
+{% if coredns_enable_logging | default(false) %}
+    log
+{% endif %}
     errors
     health {
-       lameduck {{ coredns_health_lameduck }}s
+       lameduck {{ coredns_health_lameduck | default(5) }}s
     }
     ready
     kubernetes {{ k8s_dns_domain }} in-addr.arpa ip6.arpa {
        pods insecure
        fallthrough in-addr.arpa ip6.arpa
-       ttl {{ coredns_cache_ttl }}
+       ttl {{ coredns_cache_ttl | default(30) }}
     }
     prometheus :9153
-    forward . {% for server in (custom_dns_servers if custom_dns_servers else dns_servers) %}{{ server }} {% endfor %}{
-       max_concurrent {{ coredns_max_concurrent }}
+    forward . {{ (dns_servers if dns_servers is defined else ['1.1.1.1', '1.0.0.1', '100.100.100.100']) | join(' ') }} {
+       max_concurrent {{ coredns_max_concurrent | default(1000) }}
+       prefer_udp
+       policy sequential
+       health_check 5s
     }
-    cache {{ coredns_cache_ttl }}
+    cache {{ coredns_cache_ttl | default(30) }}
     loop
     reload
     loadbalance

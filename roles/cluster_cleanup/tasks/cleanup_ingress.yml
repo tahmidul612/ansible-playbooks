@@ -1,29 +1,124 @@
 ---
-- name: Remove ingress-nginx namespace
+- name: Force delete ingress-nginx resources and namespace
   ansible.builtin.shell: |
-    kubectl delete namespace ingress-nginx --ignore-not-found || true
+    # Remove all resources in ingress-nginx namespace
+    if kubectl get namespace ingress-nginx 2>/dev/null; then
+      echo "Cleaning up ingress-nginx namespace..."
+      
+      # Delete all resources in the namespace
+      kubectl delete all,configmaps,secrets,serviceaccounts,roles,rolebindings,clusterroles,clusterrolebindings,networkpolicies,ingresses --all -n ingress-nginx --force --grace-period=0 2>/dev/null || true
+      
+      # Remove finalizers from remaining resources
+      kubectl get all -n ingress-nginx -o name 2>/dev/null | xargs -I {} kubectl patch {} -p '{"metadata":{"finalizers":[]}}' --type=merge 2>/dev/null || true
+      
+      # Try normal deletion first
+      kubectl delete namespace ingress-nginx --ignore-not-found --timeout=30s || true
+      
+      # If still exists, force remove finalizers and delete
+      if kubectl get namespace ingress-nginx 2>/dev/null; then
+        echo "Namespace still exists, force removing finalizers..."
+        kubectl patch namespace ingress-nginx -p '{"metadata":{"finalizers":[]}}' --type=merge || true
+        kubectl delete namespace ingress-nginx --force --grace-period=0 || true
+      fi
+      
+      echo "ingress-nginx namespace cleanup completed"
+    else
+      echo "ingress-nginx namespace not found"
+    fi
   environment:
     KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
   failed_when: false
 
-- name: Remove cert-manager namespace
+- name: Force delete cert-manager resources and namespace
   ansible.builtin.shell: |
-    kubectl delete namespace cert-manager --ignore-not-found || true
+    # Remove all resources in cert-manager namespace
+    if kubectl get namespace cert-manager 2>/dev/null; then
+      echo "Cleaning up cert-manager namespace..."
+      
+      # Delete all resources in the namespace
+      kubectl delete all,configmaps,secrets,serviceaccounts,roles,rolebindings,clusterroles,clusterrolebindings,networkpolicies --all -n cert-manager --force --grace-period=0 2>/dev/null || true
+      
+      # Remove finalizers from remaining resources
+      kubectl get all -n cert-manager -o name 2>/dev/null | xargs -I {} kubectl patch {} -p '{"metadata":{"finalizers":[]}}' --type=merge 2>/dev/null || true
+      
+      # Try normal deletion first
+      kubectl delete namespace cert-manager --ignore-not-found --timeout=30s || true
+      
+      # If still exists, force remove finalizers and delete
+      if kubectl get namespace cert-manager 2>/dev/null; then
+        echo "Namespace still exists, force removing finalizers..."
+        kubectl patch namespace cert-manager -p '{"metadata":{"finalizers":[]}}' --type=merge || true
+        kubectl delete namespace cert-manager --force --grace-period=0 || true
+      fi
+      
+      echo "cert-manager namespace cleanup completed"
+    else
+      echo "cert-manager namespace not found"
+    fi
   environment:
     KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
   failed_when: false
 
-- name: Remove cert-manager CRDs
+- name: Remove webhook configurations first
   ansible.builtin.shell: |
-    kubectl delete crd certificaterequests.cert-manager.io certificates.cert-manager.io challenges.acme.cert-manager.io clusterissuers.cert-manager.io issuers.cert-manager.io orders.acme.cert-manager.io --ignore-not-found || true
-  environment:
-    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
-  failed_when: false
-
-- name: Remove webhook configurations
-  ansible.builtin.shell: |
+    # Remove webhooks first to prevent blocking of resource deletions
     kubectl delete validatingwebhookconfiguration cert-manager-webhook --ignore-not-found || true
     kubectl delete mutatingwebhookconfiguration cert-manager-webhook --ignore-not-found || true
+    
+    # Also remove any ingress-nginx webhooks
+    kubectl delete validatingwebhookconfiguration ingress-nginx-admission --ignore-not-found || true
+    kubectl delete mutatingwebhookconfiguration ingress-nginx-admission --ignore-not-found || true
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  failed_when: false
+
+- name: Force remove all cert-manager custom resources
+  ansible.builtin.shell: |
+    # Remove all cert-manager custom resources across all namespaces
+    echo "Removing cert-manager custom resources..."
+    
+    # Get and delete all cert-manager custom resources
+    for resource in certificates certificaterequests challenges orders issuers clusterissuers; do
+      echo "Processing $resource..."
+      
+      # Get all resources of this type across all namespaces
+      kubectl get "$resource" --all-namespaces --no-headers -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name 2>/dev/null | \
+      while read ns name; do
+        if [ -n "$name" ] && [ "$name" != "NAME" ]; then
+          echo "Removing $resource $ns/$name"
+          # Remove finalizers first
+          kubectl patch "$resource" "$name" -n "$ns" -p '{"metadata":{"finalizers":[]}}' --type=merge 2>/dev/null || true
+          # Force delete
+          kubectl delete "$resource" "$name" -n "$ns" --force --grace-period=0 2>/dev/null || true
+        fi
+      done
+    done
+    
+    echo "Custom resource cleanup completed"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  failed_when: false
+
+- name: Remove cert-manager CRDs with finalizer cleanup
+  ansible.builtin.shell: |
+    # List of cert-manager CRDs
+    CRDS="certificaterequests.cert-manager.io certificates.cert-manager.io challenges.acme.cert-manager.io clusterissuers.cert-manager.io issuers.cert-manager.io orders.acme.cert-manager.io"
+    
+    for crd in $CRDS; do
+      if kubectl get crd "$crd" >/dev/null 2>&1; then
+        echo "Removing CRD: $crd"
+        
+        # Remove finalizers from the CRD
+        kubectl patch crd "$crd" -p '{"metadata":{"finalizers":[]}}' --type=merge 2>/dev/null || true
+        
+        # Delete the CRD
+        kubectl delete crd "$crd" --force --grace-period=0 2>/dev/null || true
+        
+        echo "CRD $crd removed"
+      else
+        echo "CRD $crd not found"
+      fi
+    done
   environment:
     KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
   failed_when: false
@@ -49,6 +144,34 @@
     path: "{{ item.path }}"
     state: absent
   loop: "{{ user_ingress_dirs.files }}"
+
+- name: Force cleanup any remaining stuck namespaces
+  ansible.builtin.shell: |
+    # Check for any namespaces stuck in terminating state
+    STUCK_NAMESPACES=$(kubectl get namespaces --no-headers | grep Terminating | awk '{print $1}' || true)
+    
+    if [ -n "$STUCK_NAMESPACES" ]; then
+      echo "Found stuck namespaces: $STUCK_NAMESPACES"
+      for ns in $STUCK_NAMESPACES; do
+        echo "Force cleaning namespace: $ns"
+        
+        # Remove finalizers from all resources in the namespace
+        kubectl api-resources --verbs=list --namespaced -o name 2>/dev/null | xargs -I {} kubectl get {} -n "$ns" -o name 2>/dev/null | xargs -I {} kubectl patch {} -p '{"metadata":{"finalizers":[]}}' --type=merge 2>/dev/null || true
+        
+        # Remove finalizers from the namespace itself
+        kubectl patch namespace "$ns" -p '{"metadata":{"finalizers":[]}}' --type=merge 2>/dev/null || true
+        
+        # Force delete the namespace
+        kubectl delete namespace "$ns" --force --grace-period=0 2>/dev/null || true
+        
+        echo "Namespace $ns cleanup completed"
+      done
+    else
+      echo "No stuck namespaces found"
+    fi
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+  failed_when: false
 
 - name: Update cleanup results - Ingress System
   ansible.builtin.set_fact:

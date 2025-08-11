@@ -2,12 +2,12 @@
 - name: Deploy applications with proper RBAC and ingress
   hosts: k8s_master[0]
   gather_facts: false
-  
+
   vars:
     app_namespaces:
       - doc-director
       - doc-chain-backend
-    
+
     applications:
       - name: doc-director
         namespace: doc-director
@@ -18,7 +18,7 @@
         websocket_support: false
         additional_annotations:
           nginx.ingress.kubernetes.io/proxy-body-size: "50m"
-      
+
       - name: doc-chain-backend
         namespace: doc-chain-backend
         domain: "api.doc-director.{{ base_domain }}"

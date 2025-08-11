@@ -22,7 +22,8 @@
 
     - name: Wait for node to be ready
       shell: |
-        kubectl get nodes {{ ansible_hostname }} -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        kubectl get nodes {{ ansible_hostname }} \
+          -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       delegate_to: "{{ groups['k8s_master'][0] }}"

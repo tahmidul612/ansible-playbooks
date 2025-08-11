@@ -1,0 +1,47 @@
+---
+- name: Fix Calico networking for Tailscale
+  hosts: control_plane
+  gather_facts: false
+  tasks:
+    - name: Configure Calico IP pools to use direct routing
+      shell: |
+        # Get current IP pool
+        kubectl get ippool default-ipv4-ippool -o yaml > /tmp/ippool.yaml
+
+        # Modify to use direct routing instead of IPIP
+        sed -i 's/ipipMode: Always/ipipMode: Never/g' /tmp/ippool.yaml
+        sed -i 's/vxlanMode: Never/vxlanMode: Never/g' /tmp/ippool.yaml
+
+        # Apply the changes
+        kubectl apply -f /tmp/ippool.yaml
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+    - name: Configure Calico Felix for Tailscale MTU
+      shell: |
+        kubectl patch felixconfiguration default --type='merge' -p '{
+          "spec": {
+            "ipipMTU": 1420,
+            "mtu": 1420,
+            "allowIPIPPacketsFromWorkloads": false
+          }
+        }'
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      ignore_errors: true
+
+    - name: Restart Calico pods to apply changes
+      shell: |
+        kubectl delete pod -n kube-system -l k8s-app=calico-node
+        kubectl delete pod -n kube-system -l k8s-app=calico-kube-controllers
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+    - name: Wait for Calico to be ready
+      shell: |
+        kubectl wait --for=condition=Ready pods -n kube-system \
+          -l k8s-app=calico-node --timeout=300s
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      retries: 3
+      delay: 10

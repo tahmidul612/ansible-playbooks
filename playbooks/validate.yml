@@ -3,51 +3,54 @@
   hosts: k8s_master
   become: true
   gather_facts: true
-  
+
   vars:
     validation_tests:
       - name: "API Server Health"
         command: "kubectl get --raw='/healthz'"
         expected: "ok"
-      
+
       - name: "Node Status"
-        command: "kubectl get nodes -o json | jq -r '.items[].status.conditions[] | select(.type==\"Ready\") | .status' | sort | uniq"
+        command: "kubectl get nodes -o json | jq \
+          -r '.items[].status.conditions[] | select(.type==\"Ready\") | .status' | sort | uniq"
         expected: "True"
-      
+
       - name: "System Pods Running"
-        command: "kubectl get pods -n kube-system -o json | jq -r '.items[].status.phase' | sort | uniq"
+        command: "kubectl get pods -n kube-system \
+          -o json | jq -r '.items[].status.phase' | sort | uniq"
         expected: "Running"
-      
+
       - name: "DNS Resolution"
-        command: "kubectl run --rm -it --restart=Never dns-test --image=busybox:latest -- nslookup kubernetes.default"
+        command: "kubectl run --rm -it --restart=Never dns-test \
+          --image=busybox:latest -- nslookup kubernetes.default"
         expected: "kubernetes.default.svc.cluster.local"
-    
+
   tasks:
     - name: Get user home directory
       ansible.builtin.shell: echo $HOME
       become_user: "{{ ansible_user }}"
       register: user_home
       changed_when: false
-    
+
     - name: Set kubeconfig path
       ansible.builtin.set_fact:
         kubeconfig_path: "{{ user_home.stdout }}/.kube/config"
-    
+
     - name: Ensure kubectl is configured
       ansible.builtin.stat:
         path: "{{ kubeconfig_path }}"
       register: kubeconfig_check
       become_user: "{{ ansible_user }}"
-    
+
     - name: Fail if kubeconfig not found
       ansible.builtin.fail:
         msg: "Kubeconfig not found at {{ kubeconfig_path }}. Please ensure the cluster is deployed."
       when: not kubeconfig_check.stat.exists
-    
+
     - name: Wait for cluster to stabilize
       ansible.builtin.wait_for:
         timeout: 30
-    
+
     - name: Run validation tests
       ansible.builtin.shell: "{{ item.command }}"
       environment:
@@ -57,12 +60,12 @@
       loop: "{{ validation_tests }}"
       changed_when: false
       failed_when: false
-    
+
     - name: Evaluate test results
       ansible.builtin.set_fact:
         test_status: "{{ test_status | default([]) + [{'name': item.item.name, 'passed': item.item.expected in item.stdout, 'output': item.stdout | default(''), 'error': item.stderr | default('')}] }}"
       loop: "{{ test_results.results }}"
-    
+
     - name: Display validation results
       ansible.builtin.debug:
         msg:
@@ -71,11 +74,11 @@
           - "Output: {{ item.output }}"
           - "Error: {{ item.error }}"
       loop: "{{ test_status }}"
-    
+
     - name: Check overall validation status
       ansible.builtin.set_fact:
         validation_passed: "{{ test_status | selectattr('passed', 'equalto', true) | list | length == test_status | length }}"
-    
+
     - name: Generate validation report
       ansible.builtin.copy:
         dest: "{{ user_home.stdout }}/k8s-validation-report-{{ ansible_date_time.epoch }}.json"
@@ -86,7 +89,7 @@
             "validation_passed": {{ validation_passed | lower }},
             "tests": {{ test_status | to_nice_json }}
           }
-    
+
     - name: Show validation summary
       ansible.builtin.debug:
         msg: "Cluster validation {{ 'PASSED' if validation_passed else 'FAILED' }}"
@@ -96,23 +99,24 @@
   hosts: k8s_workers
   become: true
   gather_facts: false
-  
+
   tasks:
     - name: Check kubelet status
       ansible.builtin.systemd:
         name: kubelet
       register: kubelet_status
-    
+
     - name: Check node registration
       ansible.builtin.shell: |
-        kubectl get node {{ inventory_hostname }} -o json | jq -r '.status.conditions[] | select(.type=="Ready") | .status'
+        kubectl get node {{ inventory_hostname }} \
+          -o json | jq -r '.status.conditions[] | select(.type=="Ready") | .status'
       environment:
         KUBECONFIG: "{{ hostvars[groups['k8s_master'][0]]['kubeconfig_path'] }}"
       delegate_to: "{{ groups['k8s_master'][0] }}"
       become_user: "{{ hostvars[groups['k8s_master'][0]]['ansible_user'] }}"
       register: node_status
       changed_when: false
-    
+
     - name: Display worker status
       ansible.builtin.debug:
         msg:

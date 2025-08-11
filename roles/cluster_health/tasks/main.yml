@@ -36,9 +36,9 @@
     final_health_report:
       hostname: "{{ inventory_hostname }}"
       timestamp: "{{ ansible_date_time.iso8601 }}"
-      overall_healthy: "{{ 
-        (health_results.docker.healthy | default(check_docker | default(true) == false)) and 
-        (health_results.tailscale.healthy | default(check_tailscale | default(true) == false)) and 
+      overall_healthy: "{{
+        (health_results.docker.healthy | default(check_docker | default(true) == false)) and
+        (health_results.tailscale.healthy | default(check_tailscale | default(true) == false)) and
         (health_results.kubernetes.healthy | default(check_kubernetes | default(true) == false)) and
         (health_results.helm.healthy | default(check_helm | default(false) == false)) and
         (health_results.ingress.healthy | default(check_ingress_system | default(false) == false))}}"

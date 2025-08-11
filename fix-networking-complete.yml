@@ -1,0 +1,319 @@
+---
+- name: Complete Networking Fix - Tailscale + Cloudflare DNS
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    apply_networking_fix: false
+
+  pre_tasks:
+    - name: Confirm networking fix operation
+      assert:
+        that:
+          - apply_networking_fix | bool
+        fail_msg: >
+          Networking fix requires confirmation. Run with -e apply_networking_fix=true
+        success_msg: "Networking fix confirmed. Proceeding with complete networking reconfiguration..."
+
+    - name: Display networking fix overview
+      debug:
+        msg:
+          - "=== COMPLETE NETWORKING RECONFIGURATION ==="
+          - "This will reconfigure the entire cluster networking stack:"
+          - ""
+          - "Changes being applied:"
+          - "- Calico CNI: Configured for Tailscale interface with optimal MTU"
+          - "- CoreDNS: Cloudflare DNS (1.1.1.1, 1.0.0.1) + Tailscale DNS fallback"
+          - "- System DNS: systemd-resolved with Cloudflare primary"
+          - "- Network interfaces: Clean removal of old configurations"
+          - "- iptables: Reset and clean Kubernetes/Docker rules"
+          - ""
+          - "Target nodes: {{ ansible_play_hosts | join(', ') }}"
+          - ""
+
+  tasks:
+    - name: Reset cluster to clean state
+      block:
+        - name: Stop all Kubernetes services
+          systemd:
+            name: "{{ item }}"
+            state: stopped
+          loop:
+            - kubelet
+            - docker
+            - cri-dockerd
+          failed_when: false
+
+        - name: Clean existing network configuration
+          shell: |
+            # Clean iptables rules
+            iptables-save | grep -v -E 'KUBE|CALICO|FELIX|DOCKER' | iptables-restore || true
+            ip6tables-save | grep -v -E 'KUBE|CALICO|FELIX|DOCKER' | ip6tables-restore || true
+
+            # Remove interfaces
+            for iface in $(ip link show | grep -E 'cni|flannel|weave|calico|docker|veth|tunl|vxlan|cali' | awk -F: '{print $2}' | sed 's/ //g'); do
+              ip link delete $iface 2>/dev/null || true
+            done
+
+            # Reset DNS configuration
+            if systemctl is-active --quiet systemd-resolved; then
+              systemctl stop systemd-resolved
+              echo "[Resolve]" > /etc/systemd/resolved.conf
+              echo "DNS=1.1.1.1 1.0.0.1" >> /etc/systemd/resolved.conf
+              echo "FallbackDNS=100.100.100.100" >> /etc/systemd/resolved.conf
+              echo "DNSSEC=no" >> /etc/systemd/resolved.conf
+              echo "DNSOverTLS=no" >> /etc/systemd/resolved.conf
+              echo "Cache=yes" >> /etc/systemd/resolved.conf
+              echo "DNSStubListener=yes" >> /etc/systemd/resolved.conf
+              systemctl start systemd-resolved
+              systemctl enable systemd-resolved
+            fi
+
+            ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+          failed_when: false
+
+        - name: Restart essential services
+          systemd:
+            name: "{{ item }}"
+            state: started
+          loop:
+            - systemd-resolved
+            - docker
+            - cri-dockerd
+          failed_when: false
+
+        - name: Wait for services to stabilize
+          pause:
+            seconds: 10
+
+    - name: Reconfigure Kubernetes networking
+      block:
+        - name: Start kubelet service
+          systemd:
+            name: kubelet
+            state: started
+            enabled: true
+
+        - name: Wait for cluster to be accessible
+          shell: kubectl cluster-info --request-timeout=10s
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: cluster_check
+          until: cluster_check.rc == 0
+          retries: 30
+          delay: 10
+          when: k8s_master | default(false)
+
+        - name: Apply new Calico configuration
+          shell: |
+            # Wait for Calico DaemonSet to be available
+            kubectl wait --for=condition=Available daemonset/calico-node \
+              -n kube-system --timeout=300s
+
+            # Apply comprehensive Calico configuration for Tailscale
+            kubectl patch daemonset calico-node \
+              -n kube-system --type='json' -p='[
+              {"op": "replace", "path": "/spec/template/spec/containers/0/env", "value": [
+                {"name": "DATASTORE_TYPE", "value": "kubernetes"},
+                {"name": "WAIT_FOR_DATASTORE", "value": "true"},
+                {"name": "NODENAME", "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}},
+                {"name": "CALICO_NETWORKING_BACKEND", "value": "bird"},
+                {"name": "CLUSTER_TYPE", "value": "k8s,bgp"},
+                {"name": "IP_AUTODETECTION_METHOD", "value": "interface=tailscale0"},
+                {"name": "IP6_AUTODETECTION_METHOD", "value": "interface=tailscale0"},
+                {"name": "FELIX_MTU", "value": "1420"},
+                {"name": "FELIX_IPINIPMTU", "value": "1400"},
+                {"name": "FELIX_VXLANMTU", "value": "1400"},
+                {"name": "CALICO_IPV4POOL_IPIP", "value": "CrossSubnet"},
+                {"name": "CALICO_IPV4POOL_VXLAN", "value": "Never"},
+                {"name": "FELIX_DEFAULTENDPOINTTOHOSTACTION", "value": "ACCEPT"},
+                {"name": "FELIX_IPV6SUPPORT", "value": "false"},
+                {"name": "FELIX_LOGSEVERITYSCREEN", "value": "info"},
+                {"name": "FELIX_HEALTHENABLED", "value": "true"},
+                {"name": "CALICO_DISABLE_FILE_LOGGING", "value": "true"}
+              ]}
+            ]'
+
+            # Configure IP pool
+            kubectl wait --for=condition=Established crd ippool.crd.projectcalico.org \
+              --timeout=120s
+            until kubectl get ippool default-ipv4-ippool -o name 2>/dev/null; do
+              echo "Waiting for default IP pool to be created..."
+              sleep 5
+            done
+
+            kubectl patch ippool default-ipv4-ippool --type='merge' -p='{
+              "spec": {
+                "cidr": "{{ k8s_pod_subnet }}",
+                "ipipMode": "CrossSubnet",
+                "vxlanMode": "Never",
+                "natOutgoing": true,
+                "nodeSelector": "all()",
+                "allowedUses": ["Workload", "Tunnel"]
+              }
+            }'
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: k8s_master | default(false)
+          retries: 3
+          delay: 10
+
+        - name: Apply new CoreDNS configuration
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: v1
+              kind: ConfigMap
+              metadata:
+                name: coredns
+                namespace: kube-system
+              data:
+                Corefile: |
+                  .:53 {
+                      errors
+                      health {
+                         lameduck 5s
+                      }
+                      ready
+                      kubernetes {{ k8s_dns_domain }} in-addr.arpa ip6.arpa {
+                         pods insecure
+                         fallthrough in-addr.arpa ip6.arpa
+                         ttl 30
+                      }
+                      prometheus :9153
+                      forward . {{ primary_dns_servers | join(' ') }} {
+                         max_concurrent 1000
+                         prefer_udp
+                         policy sequential
+                         health_check 5s
+                      }
+                      cache 30
+                      loop
+                      reload
+                      loadbalance
+                  }
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: k8s_master | default(false)
+
+        - name: Restart CoreDNS to apply configuration
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: coredns
+                namespace: kube-system
+                annotations:
+                  kubectl.kubernetes.io/restartedAt: "{{ ansible_date_time.iso8601 }}"
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: k8s_master | default(false)
+
+        - name: Wait for all pods to be ready
+          shell: |
+            kubectl wait --for=condition=Ready pods \
+              --all -n kube-system --timeout=600s
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: k8s_master | default(false)
+          retries: 2
+          delay: 30
+
+    - name: Validate networking fix
+      block:
+        - name: Test external DNS resolution from cluster
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: networking-validation-test
+                namespace: default
+              spec:
+                restartPolicy: Never
+                containers:
+                - name: dns-test
+                  image: busybox:latest
+                  command: ['sh', '-c']
+                  args:
+                    - |
+                      echo "=== DNS Resolution Test ==="
+                      echo "Testing Cloudflare DNS..."
+                      nslookup cloudflare.com
+                      echo "Testing Clerk domain..."
+                      nslookup clerk.accounts.dev
+                      echo "Testing Google..."
+                      nslookup google.com
+                      echo "=== Test Complete ==="
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: k8s_master | default(false)
+
+        - name: Wait for validation test to complete
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Pod
+            name: networking-validation-test
+            namespace: default
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: validation_pod
+          until:
+            - validation_pod.resources | length > 0
+            - validation_pod.resources[0].status.phase in ['Succeeded', 'Failed']
+          retries: 30
+          delay: 2
+          when: k8s_master | default(false)
+
+        - name: Get validation test logs
+          shell: kubectl logs networking-validation-test
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: validation_logs
+          when: k8s_master | default(false)
+          failed_when: false
+
+        - name: Clean up validation test
+          kubernetes.core.k8s:
+            state: absent
+            api_version: v1
+            kind: Pod
+            name: networking-validation-test
+            namespace: default
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          when: k8s_master | default(false)
+          failed_when: false
+
+        - name: Display networking fix results
+          debug:
+            msg:
+              - "=== NETWORKING CONFIGURATION COMPLETE ==="
+              - ""
+              - "✓ System DNS: Cloudflare ({{ system_dns_config.primary }}) with Tailscale fallback"
+              - "✓ Kubernetes CoreDNS: {{ primary_dns_servers | join(', ') }}"
+              - "✓ Calico CNI: Configured for Tailscale interface (MTU 1420)"
+              - "✓ Network interfaces: Cleaned and reset"
+              - "✓ iptables: Reset and optimized"
+              - ""
+              - "DNS Validation Test Results:"
+              - "{{ validation_logs.stdout if validation_logs is defined else 'Test not run or failed' }}"
+              - ""
+              - "Status: {{ 'SUCCESS' if (validation_pod.resources[0].status.phase | default('')) == 'Succeeded' else 'CHECK REQUIRED' }}"
+          when: k8s_master | default(false)
+
+  post_tasks:
+    - name: Final system status
+      debug:
+        msg:
+          - "Networking reconfiguration completed on {{ inventory_hostname }}"
+          - "Tailscale IP: {{ internal_ip | default('Not detected') }}"
+          - "DNS servers: {{ primary_dns_servers | join(', ') }}"
+          - ""
+          - "Next steps:"
+          - "1. Verify all pods are running: kubectl get pods -A"
+          - "2. Test external connectivity from pods"
+          - "3. Check application accessibility"

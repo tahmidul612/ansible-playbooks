@@ -3,7 +3,7 @@
   hosts: all
   become: true
   gather_facts: true
-  
+
   vars:
     confirm_purge: false
     # Enable all cleanup components for complete purge
@@ -13,13 +13,14 @@
     cleanup_dashboard: true
     cleanup_ingress_system: true
     cleanup_tailscale: false  # Keep false by default, enable with -e cleanup_tailscale=true
-  
+
   pre_tasks:
     - name: Confirm purge operation
       assert:
         that:
           - confirm_purge | bool
-        fail_msg: "Purge operation requires confirmation. Run with -e confirm_purge=true"
+        fail_msg: >
+          Purge operation requires confirmation. Run with -e confirm_purge=true
         success_msg: "Purge operation confirmed. Proceeding with complete removal..."
 
     - name: Display purge warning
@@ -158,10 +159,25 @@
           failed_when: false
           changed_when: true
 
-        - name: Remove network interfaces
+        - name: Remove network interfaces and reset networking
           shell: |
             # Remove Docker/Kubernetes created interfaces
             ip link | grep -E "docker0|cni0|flannel|cali|veth|weave|tunl|vxlan" | awk -F: '{print $2}' | xargs -I {} ip link delete {} 2>/dev/null || true
+
+            # Reset systemd-resolved to defaults
+            if systemctl is-active --quiet systemd-resolved; then
+              systemctl stop systemd-resolved
+              rm -f /etc/systemd/resolved.conf.d/* 2>/dev/null || true
+              # Reset to use system defaults
+              echo "[Resolve]" > /etc/systemd/resolved.conf
+              echo "DNS=1.1.1.1 1.0.0.1" >> /etc/systemd/resolved.conf
+              echo "FallbackDNS=8.8.8.8 8.8.4.4" >> /etc/systemd/resolved.conf
+              echo "DNSSEC=no" >> /etc/systemd/resolved.conf
+              systemctl start systemd-resolved
+            fi
+
+            # Reset /etc/resolv.conf to use systemd-resolved
+            ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf 2>/dev/null || true
           failed_when: false
           changed_when: true
 
@@ -169,8 +185,8 @@
           apt:
             name: "{{ item }}"
             state: absent
-            purge: yes
-            autoremove: yes
+            purge: true
+            autoremove: true
           loop:
             - "kube*"
             - "docker*"
@@ -179,11 +195,11 @@
 
         - name: Update APT cache after cleanup
           apt:
-            update_cache: yes
+            update_cache: true
 
         - name: Reload systemd daemon
           systemd:
-            daemon_reload: yes
+            daemon_reload: true
 
     - name: Display cleanup summary
       debug:

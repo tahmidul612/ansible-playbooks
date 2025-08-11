@@ -1,0 +1,11 @@
+---
+- name: Fix CoreDNS configuration
+  hosts: k8s_master
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Configure CoreDNS for proper external DNS resolution
+      include_role:
+        name: coredns_config
+      when: coredns_enabled | default(true)

@@ -34,7 +34,7 @@
         owner: "{{ ansible_user }}"
         group: "{{ ansible_user }}"
         mode: '0644'
-        remote_src: yes
+        remote_src: true
       become: true
 
     - name: Create .kube directory for root
@@ -53,7 +53,7 @@
         owner: root
         group: root
         mode: '0644'
-        remote_src: yes
+        remote_src: true
       become: true
 
     - name: Install Calico CNI
@@ -63,9 +63,81 @@
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       when: cni_plugin == "calico"
 
+    - name: Wait for Calico to be deployed
+      shell: |
+        kubectl wait --for=condition=Available deployment/calico-kube-controllers \
+          -n kube-system --timeout=300s
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      when: cni_plugin == "calico"
+      retries: 3
+      delay: 10
+
+    - name: Configure Calico for Tailscale networking
+      shell: |
+        # Wait for Calico DaemonSet to be available
+        kubectl wait --for=condition=Available daemonset/calico-node \
+          -n kube-system --timeout=300s
+
+        # Configure Calico to use Tailscale interface and set proper MTU
+        kubectl patch daemonset calico-node -n kube-system --type='json' -p='[
+          {"op": "replace", "path": "/spec/template/spec/containers/0/env", "value": [
+            {"name": "DATASTORE_TYPE", "value": "kubernetes"},
+            {"name": "WAIT_FOR_DATASTORE", "value": "true"},
+            {"name": "NODENAME", "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}},
+            {"name": "CALICO_NETWORKING_BACKEND", "value": "bird"},
+            {"name": "CLUSTER_TYPE", "value": "k8s,bgp"},
+            {"name": "IP_AUTODETECTION_METHOD", "value": "interface=tailscale0"},
+            {"name": "IP6_AUTODETECTION_METHOD", "value": "interface=tailscale0"},
+            {"name": "FELIX_MTU", "value": "1420"},
+            {"name": "FELIX_IPINIPMTU", "value": "1400"},
+            {"name": "FELIX_VXLANMTU", "value": "1400"},
+            {"name": "CALICO_IPV4POOL_IPIP", "value": "CrossSubnet"},
+            {"name": "CALICO_IPV4POOL_VXLAN", "value": "Never"},
+            {"name": "FELIX_DEFAULTENDPOINTTOHOSTACTION", "value": "ACCEPT"},
+            {"name": "FELIX_IPV6SUPPORT", "value": "false"},
+            {"name": "CALICO_DISABLE_FILE_LOGGING", "value": "true"}
+          ]}
+        ]'
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      when: cni_plugin == "calico"
+      retries: 3
+      delay: 10
+
+    - name: Configure Calico IP pool for Tailscale networking
+      shell: |
+        # Wait for IP pool CRD to be established
+        kubectl wait --for=condition=Established crd ippool.crd.projectcalico.org \
+          --timeout=120s
+
+        # Wait for default IP pool to exist
+        until kubectl get ippool default-ipv4-ippool -o name 2>/dev/null; do
+          echo "Waiting for default IP pool to be created..."
+          sleep 5
+        done
+
+        # Configure IP pool with proper settings for Tailscale
+        kubectl patch ippool default-ipv4-ippool --type='merge' -p='{
+          "spec": {
+            "cidr": "{{ k8s_pod_subnet }}",
+            "ipipMode": "CrossSubnet",
+            "vxlanMode": "Never",
+            "natOutgoing": true,
+            "nodeSelector": "all()",
+            "allowedUses": ["Workload", "Tunnel"]
+          }
+        }'
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      when: cni_plugin == "calico"
+      retries: 5
+      delay: 10
+
     - name: Wait for all system pods to be ready
       shell: |
-        kubectl wait --for=condition=Ready pods --all -n kube-system --timeout=600s
+        kubectl wait --for=condition=Ready pods \
+          --all -n kube-system --timeout=600s
       environment:
         KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
       retries: 3
@@ -79,7 +151,7 @@
     - name: Save join command to fact
       set_fact:
         k8s_join_command: "{{ join_command.stdout }}"
-      
+
     - name: Create join command file on master
       copy:
         content: "{{ k8s_join_command }} --cri-socket={{ cri_socket }}"
