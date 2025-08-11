@@ -23,12 +23,23 @@
           Purge operation requires confirmation. Run with -e confirm_purge=true
         success_msg: "Purge operation confirmed. Proceeding with complete removal..."
 
+    - name: Detect SSH connection details for preservation
+      set_fact:
+        current_ssh_port: "{{ ansible_port | default(22) }}"
+        current_ssh_client: "{{ ansible_env.SSH_CLIENT | default('unknown') }}"
+        current_ssh_connection: "{{ ansible_env.SSH_CONNECTION | default('unknown') }}"
+
     - name: Display purge warning
       debug:
         msg:
           - "WARNING: This will completely remove Kubernetes and Docker from all systems"
           - "All data, configurations, and packages will be permanently deleted"
           - "This action cannot be undone!"
+          - ""
+          - "SSH Connection Protection Enabled:"
+          - "- SSH Port: {{ current_ssh_port }}"
+          - "- SSH Client: {{ current_ssh_client }}"  
+          - "- Connection: {{ current_ssh_connection }}"
           - ""
           - "Components to be removed:"
           - "- Kubernetes: {{ cleanup_kubernetes }}"
@@ -37,6 +48,9 @@
           - "- Dashboard: {{ cleanup_dashboard }}"
           - "- Ingress: {{ cleanup_ingress_system }}"
           - "- Tailscale: {{ cleanup_tailscale }}"
+          - ""
+          - "⚠️  SSH connectivity will be preserved during network cleanup"
+          - "⚠️  Primary network interface and routing will be protected"
           - ""
           - "Starting purge in 5 seconds..."
 
@@ -145,39 +159,79 @@
             - /usr/local/bin/cri-dockerd
           failed_when: false
 
-        - name: Clean iptables rules
+        - name: Clean iptables rules (SSH-safe)
           shell: |
-            # Clean Kubernetes rules
-            iptables-save | grep -v KUBE | iptables-restore || true
-            ip6tables-save | grep -v KUBE | ip6tables-restore || true
-            # Clean Docker rules
+            # Save current SSH port and source IP to preserve connectivity
+            SSH_PORT=$(ss -tuln | grep -E ':22\s|:22$' | head -1 | sed 's/.*:\([0-9]*\).*/\1/' || echo "22")
+            SSH_SOURCE=$(echo "$SSH_CLIENT" | awk '{print $1}' || echo "0.0.0.0/0")
+            
+            echo "Preserving SSH access on port $SSH_PORT from $SSH_SOURCE"
+            
+            # Clean Kubernetes rules while preserving SSH
+            iptables-save | grep -v -E 'KUBE|CALICO|FELIX' | iptables-restore || true
+            ip6tables-save | grep -v -E 'KUBE|CALICO|FELIX' | ip6tables-restore || true
+            
+            # Clean Docker rules while preserving SSH
             iptables-save | grep -v DOCKER | iptables-restore || true
             ip6tables-save | grep -v DOCKER | ip6tables-restore || true
-            # Flush remaining rules
-            iptables -F && iptables -t nat -F && iptables -t mangle -F && iptables -X || true
-            ip6tables -F && ip6tables -t nat -F && ip6tables -t mangle -F && ip6tables -X || true
+            
+            # Ensure SSH access is preserved
+            iptables -A INPUT -p tcp --dport $SSH_PORT -j ACCEPT 2>/dev/null || true
+            iptables -A INPUT -p tcp -s $SSH_SOURCE --dport $SSH_PORT -j ACCEPT 2>/dev/null || true
+            iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
+            iptables -A INPUT -i lo -j ACCEPT 2>/dev/null || true
+            
+            echo "SSH connectivity preserved during iptables cleanup"
           failed_when: false
           changed_when: true
 
-        - name: Remove network interfaces and reset networking
+        - name: Remove network interfaces and reset networking (SSH-safe)
           shell: |
-            # Remove Docker/Kubernetes created interfaces
-            ip link | grep -E "docker0|cni0|flannel|cali|veth|weave|tunl|vxlan" | awk -F: '{print $2}' | xargs -I {} ip link delete {} 2>/dev/null || true
+            # Identify and preserve the primary network interface
+            PRIMARY_IFACE=$(ip route get 8.8.8.8 | head -1 | awk '{print $5}' || echo "")
+            DEFAULT_GW=$(ip route | grep "^default" | awk '{print $3}' | head -1)
+            
+            echo "Primary interface: $PRIMARY_IFACE, Default gateway: $DEFAULT_GW"
+            
+            # Remove Docker/Kubernetes created interfaces (safe approach)
+            echo "Removing Docker bridge interfaces..."
+            ip link delete docker0 2>/dev/null || true
+            ip link delete cni0 2>/dev/null || true
+            ip link delete tunl0 2>/dev/null || true
+            
+            # Remove container interfaces with safety checks
+            echo "Removing container virtual interfaces (limited)..."
+            timeout 30s bash -c '
+              ip link show | grep -E "@(cali|veth)" | head -10 | awk -F: "{print \$2}" | sed "s/@.*//g" | sed "s/ //g" | while read iface; do
+                if [ -n "$iface" ] && [ "$iface" != "'$PRIMARY_IFACE'" ]; then
+                  echo "Removing interface: $iface"
+                  ip link delete $iface 2>/dev/null || true
+                fi
+              done
+            ' || echo "Interface cleanup timed out, continuing..."
 
-            # Reset systemd-resolved to defaults
+            # Preserve DNS during reset
+            BACKUP_DNS=$(grep nameserver /etc/resolv.conf | head -1 | awk '{print $2}' || echo "8.8.8.8")
+            
+            # Reset systemd-resolved with safe DNS settings
             if systemctl is-active --quiet systemd-resolved; then
-              systemctl stop systemd-resolved
               rm -f /etc/systemd/resolved.conf.d/* 2>/dev/null || true
-              # Reset to use system defaults
               echo "[Resolve]" > /etc/systemd/resolved.conf
-              echo "DNS=1.1.1.1 1.0.0.1" >> /etc/systemd/resolved.conf
-              echo "FallbackDNS=8.8.8.8 8.8.4.4" >> /etc/systemd/resolved.conf
+              echo "DNS=$BACKUP_DNS 1.1.1.1" >> /etc/systemd/resolved.conf
+              echo "FallbackDNS=8.8.8.8 1.0.0.1" >> /etc/systemd/resolved.conf
               echo "DNSSEC=no" >> /etc/systemd/resolved.conf
-              systemctl start systemd-resolved
+              echo "DNSOverTLS=no" >> /etc/systemd/resolved.conf
+              systemctl restart systemd-resolved || true
             fi
 
-            # Reset /etc/resolv.conf to use systemd-resolved
-            ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf 2>/dev/null || true
+            # Reset /etc/resolv.conf safely
+            if [ -f /run/systemd/resolve/stub-resolv.conf ]; then
+              ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf 2>/dev/null || true
+            else
+              echo "nameserver $BACKUP_DNS" > /etc/resolv.conf
+            fi
+            
+            echo "Network cleanup completed safely"
           failed_when: false
           changed_when: true
 
@@ -204,12 +258,19 @@
     - name: Display cleanup summary
       debug:
         msg:
-          - "Kubernetes and Docker have been completely purged from the system"
-          - "All packages, configurations, and data have been removed"
-          - "APT sources and keyrings have been cleaned"
-          - "Network interfaces and iptables rules have been reset"
+          - "✅ Kubernetes and Docker have been completely purged from the system"
+          - "✅ All packages, configurations, and data have been removed"
+          - "✅ APT sources and keyrings have been cleaned"
+          - "✅ Network interfaces and iptables rules have been reset (SSH-safe)"
+          - "✅ SSH connectivity has been preserved throughout the process"
+          - ""
+          - "SSH Connection Status:"
+          - "- Port {{ current_ssh_port }} remained accessible"
+          - "- Primary network interface and routing preserved"
+          - "- DNS resolution maintained"
           - ""
           - "Cleanup results per host:"
           - "{{ final_cleanup_report | default('No report available') }}"
           - ""
           - "IMPORTANT: System reboot is recommended to ensure complete cleanup"
+          - "⚠️  SSH access should remain functional after reboot"

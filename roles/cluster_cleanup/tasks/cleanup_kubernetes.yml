@@ -186,77 +186,94 @@
   loop: "{{ user_kube_dirs.files }}"
   when: user_kube_dirs.files is defined
 
-- name: Clean iptables rules (Kubernetes networking)
+- name: Clean iptables rules (Kubernetes networking, SSH-safe)
   ansible.builtin.shell: |
-    # Clean Kubernetes-specific rules
+    # Save current SSH connection details to preserve connectivity
+    SSH_PORT=$(ss -tuln | grep -E ':22\s|:22$' | head -1 | sed 's/.*:\([0-9]*\).*/\1/' || echo "22")
+    SSH_SOURCE=$(echo "$SSH_CLIENT" | awk '{print $1}' || echo "0.0.0.0/0")
+    
+    echo "Preserving SSH access on port $SSH_PORT from $SSH_SOURCE"
+    
+    # Clean Kubernetes-specific rules while preserving SSH
     iptables-save | grep -v -E 'KUBE|CALICO|FELIX' | iptables-restore || true
     ip6tables-save | grep -v -E 'KUBE|CALICO|FELIX' | ip6tables-restore || true
 
-    # Clean Docker rules
+    # Clean Docker rules while preserving SSH
     iptables-save | grep -v DOCKER | iptables-restore || true
     ip6tables-save | grep -v DOCKER | ip6tables-restore || true
 
-    # Flush all remaining custom chains
-    iptables -F && iptables -t nat -F && iptables -t mangle -F && iptables -X || true
-    ip6tables -F && ip6tables -t nat -F && ip6tables -t mangle -F && ip6tables -X || true
+    # Ensure SSH access is preserved after cleanup
+    iptables -A INPUT -p tcp --dport $SSH_PORT -j ACCEPT 2>/dev/null || true
+    iptables -A INPUT -p tcp -s $SSH_SOURCE --dport $SSH_PORT -j ACCEPT 2>/dev/null || true
+    iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
+    iptables -A INPUT -i lo -j ACCEPT 2>/dev/null || true
+    
+    echo "SSH connectivity preserved during iptables cleanup"
   failed_when: false
 
-- name: Remove virtual interfaces and reset networking
+- name: Remove virtual interfaces and reset networking (SSH-safe)
   ansible.builtin.shell: |
-    # Remove Kubernetes/Docker created interfaces with timeout protection
-    echo "Starting network interface cleanup..."
+    # Identify and preserve the primary network interface and routing
+    echo "Starting SSH-safe network interface cleanup..."
     
-    # Remove specific problematic interfaces first
-    echo "Removing Docker bridge if exists..."
+    PRIMARY_IFACE=$(ip route get 8.8.8.8 | head -1 | awk '{print $5}' || echo "")
+    DEFAULT_GW=$(ip route | grep "^default" | awk '{print $3}' | head -1)
+    PRIMARY_IP=$(ip addr show $PRIMARY_IFACE | grep "inet " | head -1 | awk '{print $2}' || echo "")
+    
+    echo "Preserving: Interface=$PRIMARY_IFACE, Gateway=$DEFAULT_GW, IP=$PRIMARY_IP"
+    
+    # Remove specific problematic interfaces safely
+    echo "Removing Docker/K8s bridge interfaces..."
     ip link delete docker0 2>/dev/null || true
-    
-    echo "Removing CNI bridge if exists..."
     ip link delete cni0 2>/dev/null || true
-    
-    echo "Removing tunl interface if exists..."
     ip link delete tunl0 2>/dev/null || true
     
-    # Use a more efficient approach for veth interfaces
-    echo "Removing container interfaces (limited to prevent hanging)..."
+    # Remove container interfaces with safety checks
+    echo "Removing container interfaces (limited and safe)..."
     timeout 30s bash -c '
       ip link show | grep -E "@(cali|veth)" | head -10 | awk -F: "{print \$2}" | sed "s/@.*//g" | sed "s/ //g" | while read iface; do
-        if [ -n "\$iface" ]; then
-          echo "Removing interface: \$iface"
-          ip link delete \$iface 2>/dev/null || true
+        if [ -n "$iface" ] && [ "$iface" != "'$PRIMARY_IFACE'" ]; then
+          echo "Removing interface: $iface"
+          ip link delete $iface 2>/dev/null || true
         fi
       done
     ' || echo "Interface cleanup timed out, continuing..."
 
-    # Reset routing tables safely
-    echo "Resetting routing tables..."
-    DEFAULT_GW=$(ip route | grep "^default" | awk "{print \$3}" | head -1)
-    ip route flush table main 2>/dev/null || true
-    if [ -n "$DEFAULT_GW" ]; then
-      ip route add default via $DEFAULT_GW 2>/dev/null || true
+    # Preserve and restore routing if needed
+    if [ -n "$DEFAULT_GW" ] && [ -n "$PRIMARY_IFACE" ]; then
+      # Check if default route still exists
+      if ! ip route | grep -q "^default"; then
+        echo "Restoring default route..."
+        ip route add default via $DEFAULT_GW dev $PRIMARY_IFACE 2>/dev/null || true
+      fi
     fi
 
-    # Reset systemd-resolved configuration using echo instead of heredoc
-    echo "Resetting DNS configuration..."
+    # Preserve DNS during reset
+    BACKUP_DNS=$(grep nameserver /etc/resolv.conf | head -1 | awk '{print $2}' || echo "8.8.8.8")
+    
+    echo "Resetting DNS configuration safely..."
     if systemctl is-active --quiet systemd-resolved; then
-      systemctl stop systemd-resolved || true
       # Clean any custom resolved configs
       rm -f /etc/systemd/resolved.conf.d/* 2>/dev/null || true
-      # Set to use Cloudflare DNS by default
+      # Set safe DNS configuration
       echo "[Resolve]" > /etc/systemd/resolved.conf
-      echo "DNS=1.1.1.1 1.0.0.1" >> /etc/systemd/resolved.conf
-      echo "FallbackDNS=100.100.100.100" >> /etc/systemd/resolved.conf
+      echo "DNS=$BACKUP_DNS 1.1.1.1" >> /etc/systemd/resolved.conf
+      echo "FallbackDNS=8.8.8.8 1.0.0.1" >> /etc/systemd/resolved.conf
       echo "DNSSEC=no" >> /etc/systemd/resolved.conf
       echo "DNSOverTLS=no" >> /etc/systemd/resolved.conf
       echo "Cache=yes" >> /etc/systemd/resolved.conf
       echo "DNSStubListener=yes" >> /etc/systemd/resolved.conf
-      systemctl start systemd-resolved || true
-      systemctl enable systemd-resolved || true
+      systemctl restart systemd-resolved || true
     fi
 
-    # Ensure /etc/resolv.conf points to systemd-resolved
-    ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf 2>/dev/null || true
+    # Ensure /etc/resolv.conf points to proper DNS
+    if [ -f /run/systemd/resolve/stub-resolv.conf ]; then
+      ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf 2>/dev/null || true
+    else
+      echo "nameserver $BACKUP_DNS" > /etc/resolv.conf
+    fi
     
-    echo "Network cleanup completed"
+    echo "SSH-safe network cleanup completed"
   failed_when: false
 
 - name: Reload systemd daemon
