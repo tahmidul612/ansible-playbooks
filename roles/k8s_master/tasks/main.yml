@@ -122,6 +122,8 @@
           environment:
             KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
           when: "'tailscale0 interface found' in tailscale_check.stdout"
+          retries: 3
+          delay: 10
 
         - name: Configure Calico without Tailscale (fallback)
           shell: |
@@ -147,9 +149,9 @@
           environment:
             KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
           when: "'tailscale0 interface found' not in tailscale_check.stdout"
+          retries: 3
+          delay: 10
       when: cni_plugin == "calico"
-      retries: 3
-      delay: 10
 
     - name: Configure Calico IP pool for Tailscale networking
       shell: |
