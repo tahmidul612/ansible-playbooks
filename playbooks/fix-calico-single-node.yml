@@ -1,0 +1,167 @@
+---
+- name: Fix Calico configuration for single-node cluster
+  hosts: k8s_master
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Check current Calico node status
+      shell: |
+        echo "=== CURRENT CALICO NODE STATUS ==="
+        kubectl get pods -n kube-system -l k8s-app=calico-node -o wide
+        echo ""
+        echo "=== CALICO NODE LOGS (last 10 lines) ==="
+        kubectl logs -n kube-system -l k8s-app=calico-node --tail=10 || echo "No logs available"
+        echo ""
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: calico_status
+      failed_when: false
+
+    - name: Display current Calico status
+      debug:
+        msg: "{{ calico_status.stdout_lines }}"
+
+    - name: Check Tailscale interface availability
+      shell: |
+        echo "Checking for Tailscale interface..."
+        if ip addr show tailscale0 >/dev/null 2>&1; then
+          echo "tailscale0 interface found"
+          echo "TAILSCALE_AVAILABLE=true"
+        else
+          echo "tailscale0 interface not found"
+          echo "TAILSCALE_AVAILABLE=false"
+        fi
+      register: tailscale_check
+      failed_when: false
+
+    - name: Fix Calico configuration for single-node cluster (with Tailscale)
+      shell: |
+        echo "Fixing Calico configuration for single-node cluster with Tailscale..."
+        kubectl patch daemonset calico-node -n kube-system --type='json' -p='[
+          {"op": "replace", "path": "/spec/template/spec/containers/0/env", "value": [
+            {"name": "DATASTORE_TYPE", "value": "kubernetes"},
+            {"name": "WAIT_FOR_DATASTORE", "value": "true"},
+            {"name": "NODENAME", "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}},
+            {"name": "CALICO_NETWORKING_BACKEND", "value": "none"},
+            {"name": "CLUSTER_TYPE", "value": "k8s"},
+            {"name": "IP_AUTODETECTION_METHOD", "value": "interface=tailscale0"},
+            {"name": "IP6_AUTODETECTION_METHOD", "value": "interface=tailscale0"},
+            {"name": "FELIX_MTU", "value": "1420"},
+            {"name": "FELIX_IPINIPMTU", "value": "1400"},
+            {"name": "FELIX_VXLANMTU", "value": "1400"},
+            {"name": "CALICO_IPV4POOL_IPIP", "value": "Never"},
+            {"name": "CALICO_IPV4POOL_VXLAN", "value": "Never"},
+            {"name": "FELIX_DEFAULTENDPOINTTOHOSTACTION", "value": "ACCEPT"},
+            {"name": "FELIX_IPV6SUPPORT", "value": "false"},
+            {"name": "CALICO_DISABLE_FILE_LOGGING", "value": "true"},
+            {"name": "FELIX_LOGSEVERITYSCREEN", "value": "info"},
+            {"name": "CALICO_ROUTER_ID", "value": "hash"}
+          ]}
+        ]'
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      when: "'tailscale0 interface found' in tailscale_check.stdout"
+      register: calico_patch_tailscale
+
+    - name: Fix Calico configuration for single-node cluster (without Tailscale)
+      shell: |
+        echo "Fixing Calico configuration for single-node cluster without Tailscale..."
+        kubectl patch daemonset calico-node -n kube-system --type='json' -p='[
+          {"op": "replace", "path": "/spec/template/spec/containers/0/env", "value": [
+            {"name": "DATASTORE_TYPE", "value": "kubernetes"},
+            {"name": "WAIT_FOR_DATASTORE", "value": "true"},
+            {"name": "NODENAME", "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}},
+            {"name": "CALICO_NETWORKING_BACKEND", "value": "none"},
+            {"name": "CLUSTER_TYPE", "value": "k8s"},
+            {"name": "IP_AUTODETECTION_METHOD", "value": "first-found"},
+            {"name": "FELIX_MTU", "value": "1500"},
+            {"name": "FELIX_IPINIPMTU", "value": "1480"},
+            {"name": "FELIX_VXLANMTU", "value": "1480"},
+            {"name": "CALICO_IPV4POOL_IPIP", "value": "Never"},
+            {"name": "CALICO_IPV4POOL_VXLAN", "value": "Never"},
+            {"name": "FELIX_DEFAULTENDPOINTTOHOSTACTION", "value": "ACCEPT"},
+            {"name": "FELIX_IPV6SUPPORT", "value": "false"},
+            {"name": "CALICO_DISABLE_FILE_LOGGING", "value": "true"},
+            {"name": "FELIX_LOGSEVERITYSCREEN", "value": "info"},
+            {"name": "CALICO_ROUTER_ID", "value": "hash"}
+          ]}
+        ]'
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      when: "'tailscale0 interface found' not in tailscale_check.stdout"
+      register: calico_patch_standard
+
+    - name: Fix Calico IP pool configuration
+      shell: |
+        echo "Fixing Calico IP pool for single-node cluster..."
+        # Wait for IP pool to exist
+        until kubectl get ippool default-ipv4-ippool -o name 2>/dev/null; do
+          echo "Waiting for default IP pool..."
+          sleep 5
+        done
+
+        # Configure IP pool for single-node cluster (no IPIP/VXLAN tunneling)
+        kubectl patch ippool default-ipv4-ippool --type='merge' -p='{
+          "spec": {
+            "ipipMode": "Never",
+            "vxlanMode": "Never",
+            "natOutgoing": true,
+            "nodeSelector": "all()",
+            "allowedUses": ["Workload"]
+          }
+        }'
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: ippool_fix
+
+    - name: Delete existing Calico node pod to restart with new config
+      shell: |
+        echo "Restarting Calico node pod with new configuration..."
+        kubectl delete pod -n kube-system -l k8s-app=calico-node
+        sleep 10
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+
+    - name: Wait for Calico node to be ready
+      shell: |
+        echo "Waiting for Calico node to become ready..."
+        kubectl wait --for=condition=Ready pod -l k8s-app=calico-node -n kube-system --timeout=300s
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: calico_ready
+      failed_when: false
+
+    - name: Check final Calico status
+      shell: |
+        echo "=== FINAL CALICO STATUS ==="
+        kubectl get pods -n kube-system -l k8s-app=calico-node -o wide
+        kubectl get pods -n kube-system -l k8s-app=calico-kube-controllers -o wide
+        echo ""
+        echo "=== ALL SYSTEM PODS ==="
+        kubectl get pods -n kube-system
+        echo ""
+        echo "=== RECENT EVENTS ==="
+        kubectl get events -n kube-system --sort-by='.lastTimestamp' | tail -5
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: final_status
+      failed_when: false
+
+    - name: Display final status
+      debug:
+        msg: "{{ final_status.stdout_lines }}"
+
+    - name: Summary
+      debug:
+        msg:
+          - "=== CALICO FIX SUMMARY ==="
+          - "✅ Configuration updated for single-node cluster"
+          - "✅ Disabled BGP/BIRD networking backend"
+          - "✅ Disabled IPIP and VXLAN tunneling"
+          - "✅ Set appropriate MTU for {{ 'Tailscale' if 'tailscale0 interface found' in tailscale_check.stdout else 'standard' }} networking"
+          - "✅ Calico node pod restarted"
+          - ""
+          - "{{ '✅ Calico node is ready' if calico_ready.rc == 0 else '⚠️  Calico node may still be starting - check status above' }}"
+          - ""
+          - "Next: Continue with cluster deployment or check pod status"

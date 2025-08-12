@@ -112,24 +112,26 @@
 
         - name: Configure Calico with Tailscale (if available)
           shell: |
-            # Configure Calico to use Tailscale interface and set proper MTU
+            # Configure Calico for single-node cluster with Tailscale interface
             kubectl patch daemonset calico-node -n kube-system --type='json' -p='[
               {"op": "replace", "path": "/spec/template/spec/containers/0/env", "value": [
                 {"name": "DATASTORE_TYPE", "value": "kubernetes"},
                 {"name": "WAIT_FOR_DATASTORE", "value": "true"},
                 {"name": "NODENAME", "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}},
-                {"name": "CALICO_NETWORKING_BACKEND", "value": "bird"},
-                {"name": "CLUSTER_TYPE", "value": "k8s,bgp"},
+                {"name": "CALICO_NETWORKING_BACKEND", "value": "none"},
+                {"name": "CLUSTER_TYPE", "value": "k8s"},
                 {"name": "IP_AUTODETECTION_METHOD", "value": "interface=tailscale0"},
                 {"name": "IP6_AUTODETECTION_METHOD", "value": "interface=tailscale0"},
                 {"name": "FELIX_MTU", "value": "1420"},
                 {"name": "FELIX_IPINIPMTU", "value": "1400"},
                 {"name": "FELIX_VXLANMTU", "value": "1400"},
-                {"name": "CALICO_IPV4POOL_IPIP", "value": "CrossSubnet"},
+                {"name": "CALICO_IPV4POOL_IPIP", "value": "Never"},
                 {"name": "CALICO_IPV4POOL_VXLAN", "value": "Never"},
                 {"name": "FELIX_DEFAULTENDPOINTTOHOSTACTION", "value": "ACCEPT"},
                 {"name": "FELIX_IPV6SUPPORT", "value": "false"},
-                {"name": "CALICO_DISABLE_FILE_LOGGING", "value": "true"}
+                {"name": "CALICO_DISABLE_FILE_LOGGING", "value": "true"},
+                {"name": "FELIX_LOGSEVERITYSCREEN", "value": "info"},
+                {"name": "CALICO_ROUTER_ID", "value": "hash"}
               ]}
             ]'
           environment:
@@ -140,23 +142,25 @@
 
         - name: Configure Calico without Tailscale (fallback)
           shell: |
-            echo "Configuring Calico with first-found interface detection..."
+            echo "Configuring Calico for single-node cluster without Tailscale..."
             kubectl patch daemonset calico-node -n kube-system --type='json' -p='[
               {"op": "replace", "path": "/spec/template/spec/containers/0/env", "value": [
                 {"name": "DATASTORE_TYPE", "value": "kubernetes"},
                 {"name": "WAIT_FOR_DATASTORE", "value": "true"},
                 {"name": "NODENAME", "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}},
-                {"name": "CALICO_NETWORKING_BACKEND", "value": "bird"},
-                {"name": "CLUSTER_TYPE", "value": "k8s,bgp"},
+                {"name": "CALICO_NETWORKING_BACKEND", "value": "none"},
+                {"name": "CLUSTER_TYPE", "value": "k8s"},
                 {"name": "IP_AUTODETECTION_METHOD", "value": "first-found"},
                 {"name": "FELIX_MTU", "value": "1500"},
                 {"name": "FELIX_IPINIPMTU", "value": "1480"},
                 {"name": "FELIX_VXLANMTU", "value": "1480"},
-                {"name": "CALICO_IPV4POOL_IPIP", "value": "CrossSubnet"},
+                {"name": "CALICO_IPV4POOL_IPIP", "value": "Never"},
                 {"name": "CALICO_IPV4POOL_VXLAN", "value": "Never"},
                 {"name": "FELIX_DEFAULTENDPOINTTOHOSTACTION", "value": "ACCEPT"},
                 {"name": "FELIX_IPV6SUPPORT", "value": "false"},
-                {"name": "CALICO_DISABLE_FILE_LOGGING", "value": "true"}
+                {"name": "CALICO_DISABLE_FILE_LOGGING", "value": "true"},
+                {"name": "FELIX_LOGSEVERITYSCREEN", "value": "info"},
+                {"name": "CALICO_ROUTER_ID", "value": "hash"}
               ]}
             ]'
           environment:
@@ -178,15 +182,15 @@
           sleep 5
         done
 
-        # Configure IP pool with proper settings for Tailscale
+        # Configure IP pool for single-node cluster
         kubectl patch ippool default-ipv4-ippool --type='merge' -p='{
           "spec": {
             "cidr": "{{ k8s_pod_subnet }}",
-            "ipipMode": "CrossSubnet",
+            "ipipMode": "Never",
             "vxlanMode": "Never",
             "natOutgoing": true,
             "nodeSelector": "all()",
-            "allowedUses": ["Workload", "Tunnel"]
+            "allowedUses": ["Workload"]
           }
         }'
       environment:
