@@ -1,7 +1,7 @@
 ---
 # Master node specific configuration
 node_role: master
-public_ip: "4.206.64.73"  # Master node public IP for domain access
+public_ip: "4.205.246.102"  # Master node public IP for domain access
 
 # Resource allocation for master node
 memory_gb: 4
@@ -17,3 +17,5 @@ services:
 # Domain mappings (override in production)
 hosted_domains:
   - k8s-dashboard.{{ base_domain }}
+  - doc-director.{{ base_domain }}
+  - api.doc-director.{{ base_domain }}

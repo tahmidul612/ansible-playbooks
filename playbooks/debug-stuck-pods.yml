@@ -1,0 +1,242 @@
+---
+- name: Debug stuck Kubernetes system pods
+  hosts: k8s_master
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Check overall cluster status
+      block:
+        - name: Get cluster information
+          shell: |
+            echo "=== KUBERNETES CLUSTER DIAGNOSTICS ==="
+            echo "Date: $(date)"
+            echo ""
+            
+            echo "=== KUBECONFIG CHECK ==="
+            ls -la ~/.kube/config /home/{{ ansible_user }}/.kube/config 2>/dev/null || echo "kubeconfig files not found"
+            echo ""
+            
+            echo "=== KUBECTL VERSION ==="
+            kubectl version --short 2>/dev/null || echo "kubectl not working"
+            echo ""
+            
+            echo "=== NODE STATUS ==="
+            kubectl get nodes -o wide 2>/dev/null || echo "Cannot get nodes"
+            echo ""
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: cluster_info
+          failed_when: false
+
+        - name: Display cluster information
+          debug:
+            msg: "{{ cluster_info.stdout_lines }}"
+
+    - name: Check system pods in detail
+      block:
+        - name: Get all system pods
+          shell: |
+            echo "=== ALL SYSTEM PODS ==="
+            kubectl get pods -n kube-system -o wide
+            echo ""
+            
+            echo "=== POD STATUS SUMMARY ==="
+            kubectl get pods -n kube-system --no-headers | awk '{print $3}' | sort | uniq -c
+            echo ""
+            
+            echo "=== NOT RUNNING PODS ==="
+            kubectl get pods -n kube-system --field-selector=status.phase!=Running -o wide || echo "No problematic pods found"
+            echo ""
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: pod_status
+          failed_when: false
+
+        - name: Display pod status
+          debug:
+            msg: "{{ pod_status.stdout_lines }}"
+
+    - name: Check specific problematic pods
+      block:
+        - name: Get failing pod details
+          shell: |
+            echo "=== DETAILED POD INFORMATION ==="
+            echo ""
+            kubectl get pods -n kube-system --no-headers | grep -v Running | head -3 | while read pod rest; do
+              if [ -n "$pod" ]; then
+                echo "--- POD: $pod ---"
+                echo "Description:"
+                kubectl describe pod $pod -n kube-system | tail -20
+                echo ""
+                echo "Logs (last 10 lines):"
+                kubectl logs $pod -n kube-system --tail=10 2>/dev/null || echo "No logs available"
+                echo "========================"
+              fi
+            done
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: pod_details
+          failed_when: false
+
+        - name: Display pod details
+          debug:
+            msg: "{{ pod_details.stdout_lines }}"
+
+    - name: Check networking and Tailscale
+      block:
+        - name: Network diagnostics
+          shell: |
+            echo "=== NETWORK DIAGNOSTICS ==="
+            echo ""
+            
+            echo "--- Network Interfaces ---"
+            ip addr show | grep -E "^[0-9]+:|inet " | head -10
+            echo ""
+            
+            echo "--- Tailscale Status ---"
+            if command -v tailscale >/dev/null 2>&1; then
+              tailscale status || echo "Tailscale not connected"
+              echo ""
+              echo "--- Tailscale Interface ---"
+              ip addr show tailscale0 2>/dev/null || echo "tailscale0 interface not found"
+            else
+              echo "Tailscale not installed"
+            fi
+            echo ""
+            
+            echo "--- Default Route ---"
+            ip route | grep default
+            echo ""
+            
+            echo "--- DNS Configuration ---"
+            cat /etc/resolv.conf | head -5
+            echo ""
+          register: network_info
+          failed_when: false
+
+        - name: Display network information
+          debug:
+            msg: "{{ network_info.stdout_lines }}"
+
+    - name: Check system services
+      block:
+        - name: Service status check
+          shell: |
+            echo "=== SYSTEM SERVICES ==="
+            echo ""
+            
+            echo "--- Docker Status ---"
+            systemctl status docker --no-pager -l | head -10
+            echo ""
+            
+            echo "--- cri-dockerd Status ---"
+            systemctl status cri-docker --no-pager -l | head -10 || echo "cri-dockerd not found"
+            echo ""
+            
+            echo "--- kubelet Status ---"
+            systemctl status kubelet --no-pager -l | head -10
+            echo ""
+            
+            echo "--- Tailscale Status ---"
+            systemctl status tailscaled --no-pager -l | head -5 || echo "tailscaled not found"
+            echo ""
+            
+            echo "--- Recent System Logs ---"
+            journalctl -u kubelet --no-pager -l | tail -10
+            echo ""
+          register: service_status
+          failed_when: false
+
+        - name: Display service status
+          debug:
+            msg: "{{ service_status.stdout_lines }}"
+
+    - name: Check Calico specifically
+      block:
+        - name: Calico diagnostics
+          shell: |
+            echo "=== CALICO DIAGNOSTICS ==="
+            echo ""
+            
+            echo "--- Calico Pods ---"
+            kubectl get pods -n kube-system -l k8s-app=calico-node -o wide || echo "No Calico node pods"
+            echo ""
+            kubectl get pods -n kube-system -l k8s-app=calico-kube-controllers -o wide || echo "No Calico controller pods"
+            echo ""
+            
+            echo "--- Calico Node Logs ---"
+            kubectl logs -n kube-system -l k8s-app=calico-node --tail=15 2>/dev/null || echo "No Calico logs available"
+            echo ""
+            
+            echo "--- Calico Configuration ---"
+            kubectl get ippool default-ipv4-ippool -o yaml 2>/dev/null || echo "No IP pool found"
+            echo ""
+            
+            echo "--- Calico DaemonSet ---"
+            kubectl get daemonset calico-node -n kube-system -o wide 2>/dev/null || echo "Calico DaemonSet not found"
+            echo ""
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          register: calico_info
+          failed_when: false
+
+        - name: Display Calico information
+          debug:
+            msg: "{{ calico_info.stdout_lines }}"
+
+    - name: System resource check
+      block:
+        - name: Resource utilization
+          shell: |
+            echo "=== SYSTEM RESOURCES ==="
+            echo ""
+            
+            echo "--- Memory Usage ---"
+            free -h
+            echo ""
+            
+            echo "--- CPU Usage ---"
+            top -bn1 | head -10
+            echo ""
+            
+            echo "--- Disk Usage ---"
+            df -h | head -10
+            echo ""
+            
+            echo "--- System Load ---"
+            uptime
+            echo ""
+          register: resource_info
+          failed_when: false
+
+        - name: Display resource information
+          debug:
+            msg: "{{ resource_info.stdout_lines }}"
+
+    - name: Provide recommendations
+      debug:
+        msg:
+          - "=== TROUBLESHOOTING RECOMMENDATIONS ==="
+          - ""
+          - "1. Check if Tailscale is running and connected:"
+          - "   sudo systemctl status tailscaled"
+          - "   tailscale status"
+          - ""
+          - "2. If Tailscale is not working, restart services:"
+          - "   sudo systemctl restart tailscaled"
+          - "   sudo systemctl restart kubelet"
+          - ""
+          - "3. Check specific failing pods:"
+          - "   kubectl describe pod <pod-name> -n kube-system"
+          - "   kubectl logs <pod-name> -n kube-system"
+          - ""
+          - "4. Try restarting problematic pods:"
+          - "   kubectl delete pod <pod-name> -n kube-system"
+          - ""
+          - "5. If Calico is the issue, try:"
+          - "   kubectl delete pod -l k8s-app=calico-node -n kube-system"
+          - ""
+          - "6. Check node resources and network connectivity"
+          - ""
+          - "7. Continue with deployment if core pods (api-server, etcd) are running"

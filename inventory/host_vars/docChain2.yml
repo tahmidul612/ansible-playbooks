@@ -1,7 +1,7 @@
 ---
 # Worker node specific configuration
 node_role: worker
-public_ip: "4.205.196.17"  # Worker node 1 public IP for domain access
+public_ip: "4.206.46.199"  # Worker node 1 public IP for domain access
 
 # Resource allocation for worker node
 memory_gb: 8
@@ -12,7 +12,3 @@ max_pods: 110
 worker_labels:
   - "workload=general"
   - "zone=az1"
-
-# Domain mappings (override in production)
-hosted_domains:
-  - doc-director.{{ base_domain }}
