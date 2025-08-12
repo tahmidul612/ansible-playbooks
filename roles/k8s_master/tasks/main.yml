@@ -64,14 +64,27 @@
       when: cni_plugin == "calico"
 
     - name: Wait for Calico to be deployed
-      shell: |
-        kubectl wait --for=condition=Available deployment/calico-kube-controllers \
-          -n kube-system --timeout=300s
-      environment:
-        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      block:
+        - name: Check Calico deployment before waiting
+          shell: |
+            echo "=== Calico Deployment Status ==="
+            kubectl get deployment calico-kube-controllers -n kube-system -o wide || echo "Calico controller deployment not found"
+            kubectl get pods -n kube-system -l k8s-app=calico-kube-controllers -o wide || echo "Calico controller pods not found"
+            echo ""
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          failed_when: false
+
+        - name: Wait for Calico controller deployment
+          shell: |
+            echo "Waiting for Calico controller deployment to be available..."
+            kubectl wait --for=condition=Available deployment/calico-kube-controllers \
+              -n kube-system --timeout=300s
+          environment:
+            KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+          retries: 2
+          delay: 15
       when: cni_plugin == "calico"
-      retries: 3
-      delay: 10
 
     - name: Configure Calico for Tailscale networking
       block:
@@ -334,6 +347,98 @@
         k8s_join_command: "{{ k8s_join_command }} --cri-socket={{ cri_socket }}"
 
   rescue:
-    - name: Master initialization failed
+    - name: Collect diagnostic information on failure
+      shell: |
+        echo "=== KUBERNETES MASTER INITIALIZATION FAILURE DIAGNOSTICS ==="
+        echo "Timestamp: $(date)"
+        echo ""
+        
+        echo "=== CLUSTER STATUS ==="
+        kubectl get nodes -o wide 2>/dev/null || echo "Cannot get nodes - cluster may not be initialized"
+        echo ""
+        
+        echo "=== SYSTEM PODS STATUS ==="
+        kubectl get pods -n kube-system -o wide 2>/dev/null || echo "Cannot get system pods"
+        echo ""
+        
+        echo "=== CALICO STATUS ==="
+        kubectl get pods -n kube-system -l k8s-app=calico-node -o wide 2>/dev/null || echo "Cannot get Calico node pods"
+        kubectl get pods -n kube-system -l k8s-app=calico-kube-controllers -o wide 2>/dev/null || echo "Cannot get Calico controller pods"
+        echo ""
+        
+        echo "=== RECENT EVENTS ==="
+        kubectl get events -n kube-system --sort-by='.lastTimestamp' | tail -10 2>/dev/null || echo "Cannot get events"
+        echo ""
+        
+        echo "=== KUBELET STATUS ==="
+        systemctl status kubelet --no-pager -l | head -10
+        echo ""
+        
+        echo "=== KUBELET LOGS (last 20 lines) ==="
+        journalctl -u kubelet --no-pager -l | tail -20
+        echo ""
+        
+        echo "=== DOCKER STATUS ==="
+        systemctl status docker --no-pager -l | head -5
+        echo ""
+        
+        echo "=== NETWORK INTERFACES ==="
+        ip addr show | grep -E "^[0-9]+:|inet " | head -10
+        echo ""
+        
+        echo "=== TAILSCALE STATUS ==="
+        if command -v tailscale >/dev/null 2>&1; then
+          tailscale status || echo "Tailscale not connected"
+          ip addr show tailscale0 2>/dev/null || echo "tailscale0 interface not found"
+        else
+          echo "Tailscale not installed"
+        fi
+        echo ""
+        
+        echo "=== DISK SPACE ==="
+        df -h / /var 2>/dev/null
+        echo ""
+        
+        echo "=== MEMORY USAGE ==="
+        free -h
+        echo ""
+      environment:
+        KUBECONFIG: "/home/{{ ansible_user }}/.kube/config"
+      register: failure_diagnostics
+      failed_when: false
+
+    - name: Display failure diagnostics
+      debug:
+        msg: "{{ failure_diagnostics.stdout_lines }}"
+
+    - name: Master initialization failed with details
       fail:
-        msg: "Failed to initialize Kubernetes master. Check kubeadm logs."
+        msg: |
+          Kubernetes master initialization failed. 
+          
+          Common causes and solutions:
+          
+          1. **Calico pods not ready**: 
+             - Check if Tailscale is running: sudo systemctl status tailscaled
+             - Restart Calico: kubectl delete pod -l k8s-app=calico-node -n kube-system
+          
+          2. **Resource constraints**:
+             - Check memory/CPU usage above
+             - Ensure master node has at least 2GB RAM
+          
+          3. **Network issues**:
+             - Verify network interfaces and routing
+             - Check if required ports are open (6443, 2379-2380, 10250-10252)
+          
+          4. **DNS resolution**:
+             - Test: nslookup kubernetes.default.svc.cluster.local
+             - Check /etc/resolv.conf
+          
+          5. **Previous installation remnants**:
+             - Run: sudo kubeadm reset --force
+             - Clean up: sudo rm -rf /etc/kubernetes /var/lib/etcd
+          
+          Check the diagnostic output above for specific error details.
+          
+          To retry: Re-run the bootstrap playbook after addressing the issue.
+          To debug further: Run 'ansible-playbook -i inventory/hosts.yml playbooks/debug-stuck-pods.yml'
