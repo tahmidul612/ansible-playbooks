@@ -1,0 +1,540 @@
+---
+# Fish Shell setup playbook
+# Supports Ubuntu, Fedora, Arch
+# Handles edge cases and distro quirks where possible
+
+- name: Cross-distro Fish Shell Setup
+  hosts: all
+  become: true
+  vars:
+    # Detect actual user home (not root's home when using become)
+    fish_user: "{{ ansible_user }}"
+    user_home: "{{ ansible_user_dir | default('/home/' + ansible_user) }}"
+    nerd_fonts_dir: "{{ user_home }}/nerd-fonts"
+    fisher_plugins:
+      - jorgebucaran/fisher
+      - PatrickF1/fzf.fish
+      - meaningful-ooo/sponge
+      - jorgebucaran/autopair.fish
+      - jorgebucaran/getopts.fish
+      # - IlanCosman/tide@v6
+    plugin_deps_apt:
+      - fd-find
+      - bat
+      - python3-pip
+      - byobu
+      - keychain
+      - fontconfig
+    plugin_deps_dnf:
+      - fd-find
+      - bat
+      - python3-pip
+      - byobu
+      - keychain
+      - fontconfig
+    plugin_deps_pacman:
+      - fd
+      - bat
+      - python-pip
+      - byobu
+      - keychain
+      - fontconfig
+  tasks:
+
+    # 0. Gather user information
+    - name: Get actual user home directory
+      shell: "getent passwd {{ ansible_user }} | cut -d: -f6"
+      register: actual_user_home
+      changed_when: false
+      become: false
+
+    - name: Set user_home fact
+      set_fact:
+        user_home: "{{ actual_user_home.stdout }}"
+        nerd_fonts_dir: "{{ actual_user_home.stdout }}/nerd-fonts"
+
+    # 1. Ensure core dependencies
+
+    - name: Ensure Fish installed (Ubuntu)
+      apt:
+        name: fish
+        update_cache: yes
+      when: ansible_facts['os_family'] == 'Debian'
+      tags: install
+
+    - name: Add Fish PPA (Ubuntu)
+      apt_repository:
+        repo: ppa:fish-shell/release-4
+        state: present
+      when: ansible_distribution == "Ubuntu"
+      tags: install
+
+    - name: Ensure Fish installed (Fedora)
+      dnf:
+        name: fish
+        state: present
+      when: ansible_distribution == "Fedora"
+      tags: install
+
+    - name: Ensure Fish installed (Arch)
+      pacman:
+        name: fish
+        state: present
+      when: ansible_distribution == "Archlinux"
+      tags: install
+
+    # # 2. Set Fish as user's default shell
+
+    # - name: Check Fish shell path
+    #   command: which fish
+    #   register: fish_path
+    #   changed_when: false
+
+    # - name: Set Fish as default shell for user
+    #   user:
+    #     name: "{{ fish_user }}"
+    #     shell: "{{ fish_path.stdout }}"
+    #   when: fish_path.stdout is defined
+
+    # 3. Ensure ~/.local/bin directory exists and add to PATH
+
+    - name: Ensure ~/.local directory exists
+      file:
+        path: "{{ user_home }}/.local"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Ensure ~/.local/bin directory exists
+      file:
+        path: "{{ user_home }}/.local/bin"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Ensure ~/.config directory exists
+      file:
+        path: "{{ user_home }}/.config"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Ensure ~/.config/fish directory exists
+      file:
+        path: "{{ user_home }}/.config/fish"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Ensure fish_add_path for ~/.local/bin
+      lineinfile:
+        path: "{{ user_home }}/.config/fish/config.fish"
+        create: yes
+        line: "fish_add_path -m ~/.local/bin"
+        state: present
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0644'
+      become: true
+      become_user: "{{ fish_user }}"
+
+    # 4. Install required dependencies
+
+    - name: Install dependencies (Ubuntu)
+      apt:
+        name: "{{ plugin_deps_apt }}"
+        state: present
+        update_cache: yes
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Install dependencies (Fedora)
+      dnf:
+        name: "{{ plugin_deps_dnf }}"
+        state: present
+      when: ansible_distribution == 'Fedora'
+
+    - name: Install dependencies (Arch)
+      pacman:
+        name: "{{ plugin_deps_pacman }}"
+        state: present
+      when: ansible_distribution == 'Archlinux'
+
+    # 5. Patch fd/bat binary names for Ubuntu/Debian
+
+    - name: Find fdfind binary on remote (Ubuntu/Debian)
+      command: "which fdfind"
+      register: fdfind_path
+      changed_when: false
+      failed_when: false  # Don't fail if not found
+      become: false
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Check if batcat exists (Ubuntu/Debian)
+      stat:
+        path: "/usr/bin/batcat"
+      register: batcat_exists
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Ensure fd symlink exists as ~/.local/bin/fd (on Ubuntu/Debian)
+      file:
+        src: "{{ fdfind_path.stdout }}"
+        dest: "{{ user_home }}/.local/bin/fd"
+        state: link
+        force: true
+      when:
+        - ansible_facts['os_family'] == 'Debian'
+        - fdfind_path.rc == 0
+        - fdfind_path.stdout is defined
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Ensure bat symlink exists as ~/.local/bin/bat (on Ubuntu/Debian)
+      file:
+        src: "/usr/bin/batcat"
+        dest: "{{ user_home }}/.local/bin/bat"
+        state: link
+        force: true
+      when:
+        - ansible_facts['os_family'] == 'Debian'
+        - batcat_exists.stat.exists
+      become: true
+      become_user: "{{ fish_user }}"
+
+    # 6. Install FiraCode Nerd Font
+
+    - name: Ensure fonts directory exists
+      file:
+        path: "{{ user_home }}/.local/share/fonts"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Check if FiraCode Nerd Font is already installed
+      find:
+        paths: "{{ user_home }}/.local/share/fonts"
+        patterns: "*FiraCode*"
+      register: firacode_fonts
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Create temporary directory for font download
+      tempfile:
+        state: directory
+      register: font_temp_dir
+      become: true
+      become_user: "{{ fish_user }}"
+      when: firacode_fonts.files | length == 0
+
+    - name: Download FiraCode Nerd Font
+      get_url:
+        url: "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/FiraCode.tar.xz"
+        dest: "{{ font_temp_dir.path }}/FiraCode.tar.xz"
+        mode: '0644'
+      become: true
+      become_user: "{{ fish_user }}"
+      when: firacode_fonts.files | length == 0
+
+    - name: Extract FiraCode font archive
+      unarchive:
+        src: "{{ font_temp_dir.path }}/FiraCode.tar.xz"
+        dest: "{{ user_home }}/.local/share/fonts/"
+        remote_src: yes
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+      become: true
+      become_user: "{{ fish_user }}"
+      when: firacode_fonts.files | length == 0
+
+    - name: Check if fc-cache is available
+      command: which fc-cache
+      register: fc_cache_exists
+      failed_when: false
+      changed_when: false
+      become: true
+      become_user: "{{ fish_user }}"
+      when: firacode_fonts.files | length == 0
+
+    - name: Update font cache
+      command: fc-cache -fv
+      become: true
+      become_user: "{{ fish_user }}"
+      when: 
+        - firacode_fonts.files | length == 0
+        - fc_cache_exists.rc == 0
+
+    - name: Warn if fc-cache not available
+      debug:
+        msg: "fc-cache not found on system. Fonts may not be immediately available until system restart or manual font refresh."
+      when: 
+        - firacode_fonts.files | length == 0
+        - fc_cache_exists.rc != 0
+
+    - name: Clean up temporary font directory
+      file:
+        path: "{{ font_temp_dir.path }}"
+        state: absent
+      become: true
+      become_user: "{{ fish_user }}"
+      when: firacode_fonts.files | length == 0
+
+    # 7. Install Fisher and plugins
+
+    - name: Check if Fisher is already installed
+      stat:
+        path: "{{ user_home }}/.config/fish/functions/fisher.fish"
+      register: fisher_installed
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Ensure fish functions directory exists
+      file:
+        path: "{{ user_home }}/.config/fish/functions"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: true
+      become_user: "{{ fish_user }}"
+      when: not fisher_installed.stat.exists
+
+    - name: Download Fisher installation script
+      get_url:
+        url: https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish
+        dest: "{{ user_home }}/.config/fish/functions/fisher.fish"
+        mode: '0644'
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+      become: true
+      become_user: "{{ fish_user }}"
+      when: not fisher_installed.stat.exists
+
+    - name: Install Fisher (plugin manager)
+      shell: |
+        fish -c 'fisher install jorgebucaran/fisher'
+      args:
+        executable: /bin/bash
+      become: true
+      become_user: "{{ fish_user }}"
+      environment:
+        HOME: "{{ user_home }}"
+      when: not fisher_installed.stat.exists
+      failed_when: false  # Don't fail if Fisher is already installed
+
+    - name: Ensure plugins installed with Fisher
+      shell: |
+        fish -c 'fisher install {{ item }}'
+      become: true
+      become_user: "{{ fish_user }}"
+      environment:
+        HOME: "{{ user_home }}"
+      loop: "{{ fisher_plugins }}"
+      failed_when: false  # Don't fail if plugin already installed
+
+    # - name: Configure Tide prompt
+    #   shell: |
+    #     fish -c 'tide configure --auto --style=Rainbow --prompt_colors="True color" --show_time="24-hour format" --rainbow_prompt_separators=Vertical --powerline_prompt_heads=Sharp --powerline_prompt_tails=Round --powerline_prompt_style="Two lines, character and frame" --prompt_connection=Dotted --powerline_right_prompt_frame=Yes --prompt_connection_andor_frame_color=Dark --prompt_spacing=Sparse --icons="Many icons" --transient=Yes'
+    #   become: true
+    #   become_user: "{{ fish_user }}"
+    #   environment:
+    #     HOME: "{{ user_home }}"
+    #   failed_when: false  # Don't fail if Tide is not installed or already configured
+
+    # 8. Install fzf for Fish
+    - name: Clone fzf into ~/.fzf
+      git:
+        repo: "https://github.com/junegunn/fzf.git"
+        dest: "{{ user_home }}/.fzf"
+        update: yes
+        depth: 1
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Check if fzf is already installed
+      stat:
+        path: "{{ user_home }}/.fzf/bin/fzf"
+      register: fzf_installed
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Install fzf (run install script)
+      shell: |
+        yes | ~/.fzf/install --all --no-bash --no-zsh --no-update-rc
+      become: true
+      become_user: "{{ fish_user }}"
+      environment:
+        HOME: "{{ user_home }}"
+      when: not fzf_installed.stat.exists
+
+    # 9. Install virtualfish
+
+    - name: Check for pip3 or pip
+      shell: |
+        which pip3 || which pip
+      register: pip_command
+      changed_when: false
+      failed_when: false
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Install virtualfish via pip (user install)
+      pip:
+        name: virtualfish
+        extra_args: --user
+        executable: "{{ pip_command.stdout }}"
+      become: true
+      become_user: "{{ fish_user }}"
+      when: pip_command.rc == 0
+
+    - name: Check if virtualfish is available
+      shell: |
+        fish -c 'functions -q vf'
+      register: vf_available
+      changed_when: false
+      failed_when: false
+      become: true
+      become_user: "{{ fish_user }}"
+      environment:
+        HOME: "{{ user_home }}"
+
+    - name: Ensure 'vf install' called in Fish
+      shell: |
+        fish -c 'vf install'
+      become: true
+      become_user: "{{ fish_user }}"
+      environment:
+        HOME: "{{ user_home }}"
+      when: vf_available.rc == 0
+
+    # 10. Byobu Multiplexer
+
+    - name: Ensure .byobu directory exists
+      file:
+        path: "{{ user_home }}/.byobu"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Enable byobu at login (for user)
+      shell: byobu-enable
+      become: true
+      become_user: "{{ fish_user }}"
+      args:
+        creates: "{{ user_home }}/.byobu/.screen-saver"
+      environment:
+        HOME: "{{ user_home }}"
+      failed_when: false
+
+    - name: Ensure .byobu/profile.tmux exists
+      file:
+        path: "{{ user_home }}/.byobu/profile.tmux"
+        state: touch
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0644'
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Ensure mouse settings in .byobu/profile.tmux
+      blockinfile:
+        path: "{{ user_home }}/.byobu/profile.tmux"
+        block: |
+          source $BYOBU_PREFIX/share/byobu/profiles/tmux
+
+          ## Make mouse useful, tmux > 2.1 include select, resize pane/window and console wheel scroll
+          set -g mouse on
+
+          ## Lower escape timing from 500ms to 50ms for quicker response to scroll-buffer access
+          set -s escape-time 50
+      become: true
+      become_user: "{{ fish_user }}"
+
+    # 11. Custom Fish Keybindings
+
+    - name: Ensure fish functions directory exists
+      file:
+        path: "{{ user_home }}/.config/fish/functions"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Ensure fish_user_key_bindings.fish exists
+      file:
+        path: "{{ user_home }}/.config/fish/functions/fish_user_key_bindings.fish"
+        state: touch
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0644'
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Insert custom key bindings if not present
+      blockinfile:
+        path: "{{ user_home }}/.config/fish/functions/fish_user_key_bindings.fish"
+        marker: "# {mark} ANSIBLE FISH KEYBINDINGS"
+        block: |
+          function fish_user_key_bindings
+              bind \x7f backward-delete-char  # Normal Backspace deletes characters
+              bind \b backward-kill-word      # Ctrl+Backspace deletes words
+              bind \e\[3\;5~ kill-word  # Bind Ctrl+Delete to delete the next word
+          end
+      become: true
+      become_user: "{{ fish_user }}"
+
+    # 12. Keychain (ssh-agent)
+
+    - name: Ensure fish conf.d directory exists
+      file:
+        path: "{{ user_home }}/.config/fish/conf.d"
+        state: directory
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0755'
+      become: true
+      become_user: "{{ fish_user }}"
+
+    - name: Ensure keychain lines in Fish conf.d
+      blockinfile:
+        path: "{{ user_home }}/.config/fish/conf.d/keychain.fish"
+        create: yes
+        owner: "{{ fish_user }}"
+        group: "{{ fish_user }}"
+        mode: '0644'
+        block: |
+          if status is-login
+              and status is-interactive
+              # Use bash to evaluate keychain and convert to fish format
+              eval (keychain --eval $SSH_KEYS_TO_AUTOLOAD | sed 's/export /set -gx /' | sed 's/;$//')
+          end
+      become: true
+      become_user: "{{ fish_user }}"
+
+    # 13. (Optional) Instructions to user for further manual steps
+
+    - name: Show manual steps/advice
+      debug:
+        msg:
+          - "Some steps still require manual actions:"
+          - "- Customize your Fish prompt with 'vf new myvirtualenv; which python' and prompt add-ins as needed."
+          - "- For Sponge, to purge only on exit: add 'set sponge_purge_only_on_exit true' in your config.fish or run in shell."
+          - "- To autoload SSH keys, use the command: set -Ua SSH_KEYS_TO_AUTOLOAD ~/.ssh/{key1,key2,key3,key4}"
