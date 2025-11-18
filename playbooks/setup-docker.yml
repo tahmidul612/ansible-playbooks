@@ -1,0 +1,10 @@
+---
+- name: Setup Docker
+  hosts: all
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Setup Docker
+      include_role:
+        name: docker
