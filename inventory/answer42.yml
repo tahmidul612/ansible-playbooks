@@ -1,0 +1,5 @@
+all:
+  hosts:
+    answer42:
+      ansible_host: answer42
+      ansible_user: adminuser
